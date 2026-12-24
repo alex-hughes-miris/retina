@@ -35,10 +35,10 @@ vec3 toma_pelusa(Pelusa p, vec3 o, vec2 u) {
   return vec3(t * w.x + vec2(-t.y, t.x) * w.y, w.z);
 }
 // Superficie opaca en su sistema local (n = z): pelusa + barniz + reflejo + difuso
-struct Capas { vec3 dif, f0, mas; float a, ac, bz, pd, ps, pc, pt; Pelusa pelo; };
+struct Capas { vec3 dif, f0, fd, mas; float a, ac, bz, pd, ps, pc, pt; Pelusa pelo; };
 Capas capas(Sup s, float co) {
   Capas c; c.a = max(s.rug * s.rug, 1e-3); c.ac = max(s.barniz_rug * s.barniz_rug, 1e-3); c.bz = s.barniz;
-  float r = (s.ior - 1.) / (s.ior + 1.); c.f0 = mix(vec3(r * r), s.base, s.metal); c.dif = s.base * (1. - s.metal); if (CON_SUELO && s.f0.x >= 0.) c.f0 = s.f0;
+  float r = (s.ior - 1.) / (s.ior + 1.); c.fd = vec3(r * r); c.f0 = mix(c.fd, s.base, s.metal); c.dif = s.base * (1. - s.metal); if (CON_SUELO && s.f0.x >= 0.) { c.f0 = s.f0; c.fd = s.f0; }
   float fa = falta(co, s.rug); c.mas = 1. + c.f0 * fa / (1. - fa);
   // el reflejo guarda siempre un mínimo de reparto: en un material negro del todo saldrían pesos disparatados
   float wc = c.bz * schlick(vec3(.04), co).x, ws = max(lum(schlick(c.f0, co)), 1e-3) * (1. - wc), wd = lum(c.dif) * (1. - wc);
@@ -46,6 +46,8 @@ Capas capas(Sup s, float co) {
   if (CON_TELA) { c.pelo = pelusa(s.tela, s.tela_rug, co); c.pt = lum(c.pelo.color); c.pt /= max(c.pt + c.pelo.resto * t, 1e-6); k = 1. - c.pt; }
   c.pc = k * wc / t; c.ps = k * ws / t; c.pd = k * wd / t; return c;
 }
+// El difuso es la parte no metálica del material: el reflejo que le quita luz es el de un dieléctrico (`fd`), no el de la
+// mezcla con el metal. Con metal a medias, como en glTF, sale la mezcla de un dieléctrico y un metal completos.
 // Devuelve color*coseno; `pd` queda con la probabilidad de haber elegido esa dirección
 vec3 evalua(Capas c, vec3 o, vec3 i, float sin_difuso, out float pdf) {
   pdf = 0.; if (i.z <= 0. || o.z <= 0.) return vec3(0.);
@@ -57,7 +59,7 @@ vec3 evalua(Capas c, vec3 o, vec3 i, float sin_difuso, out float pdf) {
     bar = Fc * Dc / (4. * o.z * (1. + lc + lam(i.z, c.ac))); pdf += c.pc * Dc / ((1. + lc) * 4. * o.z);
   }
   pdf += c.ps * D / ((1. + lo) * 4. * o.z) + c.pd * i.z / PI;
-  vec3 f = vec3(bar) + (1. - Fc) * (F * c.mas * D * G2 / (4. * o.z) + c.dif * (1. - F) * (1. - sin_difuso) * i.z / PI);
+  vec3 f = vec3(bar) + (1. - Fc) * (F * c.mas * D * G2 / (4. * o.z) + c.dif * (1. - schlick(c.fd, oh)) * (1. - sin_difuso) * i.z / PI);
   if (CON_TELA && c.pt > 0.) { float r = peina(c.pelo, o, i); f = f * c.pelo.resto + c.pelo.color * r; pdf += c.pt * r; }
   return f;
 }
