@@ -12,6 +12,7 @@ for s in trazador piel revelado movimiento estabiliza; do
 done
 glslang --quiet -V -g0 --target-env vulkan1.3 -Ishaders -S rgen -DRAYOS -o "$sal/shaders/trazador_rayos.spv" shaders/trazador.comp
 glslang --quiet -V -g0 --target-env vulkan1.3 -Ishaders -S rgen -DRAYOS -DSER -o "$sal/shaders/trazador_ser.spv" shaders/trazador.comp
+blood pkg fetch
 blood build . --emit cdylib --emit-header "$sal/retina.h" -o "$sal/libretina.so"
 "$cc" -O2 -Wall -Wextra -I"$sal" c_api/example.c -L"$sal" -lretina -Wl,-rpath,"$sal" -o "$sal/example"
 echo "built $sal; try: $sal/example $sal/shaders $sal/out.ppm"
