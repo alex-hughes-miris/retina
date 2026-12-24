@@ -105,7 +105,7 @@ def Xform "World"
     {
         float inputs:angle = 1
         color3f inputs:color = (1, 0.95, 0.85)
-        float inputs:intensity = 3
+        float inputs:intensity = 12500
         float3 xformOp:rotateXYZ = (-40, -70, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
     }

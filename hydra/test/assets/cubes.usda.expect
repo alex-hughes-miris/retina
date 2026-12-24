@@ -1,0 +1,6 @@
+# u v r g b tolerance (sRGB, 480x270, 64 passes)
+0.47 0.42 0.76 0.26 0.26 0.08   red cube, sunlit face
+0.24 0.42 0.27 0.41 0.73 0.08   blue tetrahedron (displayColor, computed normals)
+0.20 0.80 0.73 0.75 0.78 0.08   floor in the sun
+0.80 0.65 0.47 0.51 0.56 0.08   floor in the gold cube's shadow
+0.50 0.05 0.64 0.70 0.80 0.08   dome light seen directly

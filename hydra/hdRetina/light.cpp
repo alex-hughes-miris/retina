@@ -34,8 +34,14 @@ void HdRetinaLight::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *renderPa
         const float intensity = sceneDelegate->GetLightParamValue(id, HdLightTokens->intensity).GetWithDefault(1.0f);
         const float exposure = sceneDelegate->GetLightParamValue(id, HdLightTokens->exposure).GetWithDefault(0.0f);
         const float angle = sceneDelegate->GetLightParamValue(id, HdLightTokens->angle).GetWithDefault(0.53f);
+        const bool normalize = sceneDelegate->GetLightParamValue(id, HdLightTokens->normalize).GetWithDefault(false);
         light = color * intensity * std::pow(2.0f, exposure);
         radius = angle * 0.5f;
+        if (type == HdPrimTypeTokens->distantLight && !normalize && angle > 0.0f) {
+            // UsdLux gives the brightness of the disc (hence the default of 50000); the engine wants
+            // what reaches a surface facing it: brightness times the solid angle of the disc.
+            light *= float(2.0 * M_PI * (1.0 - std::cos(double(radius) * M_PI / 180.0)));
+        }
         visible = sceneDelegate->GetVisible(id);
     }
     static_cast<HdRetinaRenderParam *>(renderParam)->Touch();

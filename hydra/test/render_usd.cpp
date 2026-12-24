@@ -4,7 +4,9 @@
 //
 // Without a camera path it uses the first camera of the stage or, if there is none, frames the stage.
 // It goes through Hydra the way a host application does: plugin registry, render index, scene
-// delegate, task, render pass. It exits non-zero if the image comes out empty.
+// delegate, task, render pass. It exits non-zero if the image comes out empty, or if a pixel
+// listed in <stage>.expect is off. Each line there is "u v r g b tolerance": a point of the image
+// (u to the right, v down, both 0 to 1) and the sRGB colour, 0 to 1, that a 5x5 window around it must average.
 #include "pxr/base/gf/camera.h"
 #include "pxr/base/gf/frustum.h"
 #include "pxr/base/gf/range3d.h"
@@ -36,6 +38,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <vector>
 #include <memory>
 #include <string>
 
@@ -171,6 +176,7 @@ int main(int argc, char **argv)
             return 1;
         }
         std::fprintf(f, "P6\n%d %d\n255\n", width, height);
+        std::vector<float> srgb(size_t(width) * height * 3);
         double sum = 0.0;
         for (int y = height - 1; y >= 0; --y) {
             for (int x = 0; x < width; ++x) {
@@ -182,6 +188,7 @@ int main(int argc, char **argv)
                     const float v = std::clamp(p[c], 0.0f, 1.0f);
                     const float s = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
                     rgb[c] = static_cast<unsigned char>(std::lround(s * 255.0f));
+                    srgb[(size_t(height - 1 - y) * width + x) * 3 + c] = s;
                 }
                 std::fwrite(rgb, 1, 3, f);
             }
@@ -191,6 +198,38 @@ int main(int argc, char **argv)
         const double mean = sum / (double(width) * height * 3);
         std::printf("%dx%d, %d passes, mean linear light %.4f\n", width, height, passes, mean);
         failed = mean > 0.0 ? 0 : 1;
+
+        std::ifstream expect(std::string(argv[1]) + ".expect");
+        std::string line;
+        int checked = 0;
+        while (std::getline(expect, line)) {
+            std::istringstream in(line);
+            double u, v, want[3], tolerance;
+            if (line.empty() || line[0] == '#' || !(in >> u >> v >> want[0] >> want[1] >> want[2] >> tolerance)) {
+                continue;
+            }
+            const int cx = std::clamp(int(u * width), 2, width - 3), cy = std::clamp(int(v * height), 2, height - 3);
+            double got[3] = {0.0, 0.0, 0.0};
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    for (int c = 0; c < 3; ++c) {
+                        got[c] += srgb[(size_t(cy + dy) * width + cx + dx) * 3 + c] / 25.0;
+                    }
+                }
+            }
+            ++checked;
+            for (int c = 0; c < 3; ++c) {
+                if (std::abs(got[c] - want[c]) > tolerance) {
+                    std::fprintf(stderr, "pixel (%.2f, %.2f): wanted %.2f %.2f %.2f, got %.2f %.2f %.2f\n", u, v, want[0], want[1],
+                                 want[2], got[0], got[1], got[2]);
+                    failed = 1;
+                    break;
+                }
+            }
+        }
+        if (checked > 0) {
+            std::printf("%d pixels checked: %s\n", checked, failed ? "FAILED" : "ok");
+        }
     }
     plugin->DeleteRenderDelegate(renderDelegate);
     return failed;

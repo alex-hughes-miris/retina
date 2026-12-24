@@ -9,6 +9,7 @@ def Xform "World"
 {
     # A wall with a texture (red must come out top-left, blue bottom-right), a two-material
     # floor through geometry subsets, a left-handed quad, and a camera rolled by 20 degrees.
+    # textured.usda.expect pins the colours: a flipped texture, a lost subset or a wrong roll fails.
     def Mesh "Wall" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
@@ -44,7 +45,8 @@ def Xform "World"
 
     def Mesh "LeftHanded"
     {
-        # Wound clockwise seen from +Z and declared left-handed: it must face the camera lit, not black.
+        # Wound clockwise seen from +Z and declared left-handed. The engine shades both windings alike
+        # here, so this only shows that such a mesh draws; it does not prove the winding is honoured.
         int[] faceVertexCounts = [4]
         int[] faceVertexIndices = [0, 3, 2, 1]
         uniform token orientation = "leftHanded"
@@ -103,7 +105,16 @@ def Xform "World"
 
     def DomeLight "Sky"
     {
-        float inputs:intensity = 1
+        float inputs:intensity = 0.4
+    }
+
+    def DistantLight "Sun"
+    {
+        # From the camera's side, so a face wound the wrong way loses it.
+        float inputs:angle = 1
+        float inputs:intensity = 8000
+        float3 xformOp:rotateXYZ = (-35, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
     }
 
     def Camera "Camera"

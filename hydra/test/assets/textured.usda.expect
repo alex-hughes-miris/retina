@@ -1,0 +1,8 @@
+# u v r g b tolerance (sRGB, 480x270, 64 passes)
+0.42 0.20 0.92 0.13 0.12 0.08   texture: red square, top-left of the wall
+0.50 0.58 0.13 0.13 0.88 0.08   texture: blue square, bottom-right of the wall
+0.56 0.21 0.94 0.95 0.91 0.08   texture: white square
+0.15 0.75 0.36 0.71 0.35 0.08   floor, mesh material (green)
+0.55 0.85 0.81 0.76 0.31 0.08   floor, geometry subset material (yellow)
+0.73 0.75 0.90 0.89 0.81 0.08   left-handed quad
+0.05 0.05 0.67 0.67 0.67 0.08   dome light seen directly

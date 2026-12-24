@@ -1,9 +1,11 @@
 # hdRetina: Retina as a Hydra render delegate
 
-Lets any Hydra host (usdview, usdrecord, `UsdImagingGL.Engine`) render USD stages with Retina.
-It is a C++ plugin on top of the engine's C API (`src/motor/c_api.blood`, built as `libretina.so`).
+A C++ plugin that lets Hydra render USD stages with Retina, on top of the engine's C API
+(`src/motor/c_api.blood`, built as `libretina.so`).
 
-Status: early. Static scenes render; see "What works" below.
+Status: early. So far it has only been driven by the test program in this folder (`render_usd`), on
+Mesa's CPU Vulkan driver. usdview, usdrecord and `UsdImagingGL.Engine` have not been tried: they go
+through Hydra's task controller, which may ask for AOVs this delegate does not have yet (depth, ids).
 
 ## Build (Linux)
 
@@ -11,14 +13,16 @@ Needs Blood 0.0.19, a C compiler, `glslang`, CMake and an OpenUSD build with ima
 
 ```sh
 ./c_api/build.sh                                   # libretina.so, retina.h, shaders -> salida/c_api
-cmake -S hydra -B build -Dpxr_DIR=$USD -DCMAKE_PREFIX_PATH=$USD
+cmake -S hydra -B build -Dpxr_DIR=$USD -DCMAKE_PREFIX_PATH=$USD   # add -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON if
+                                                                 # system headers such as stdlib.h go missing
 cmake --build build -j
 cmake --install build --prefix $WHERE
 export PXR_PLUGINPATH_NAME=$WHERE/plugin/usd       # the renderer is then listed as "Retina"
 ```
 
 `$WHERE/bin/render_usd <stage> <out.ppm> [width height] [camera path]` renders through Hydra without a
-window or OpenGL. It is the test for this folder:
+window or OpenGL. It is the test for this folder: it fails on an empty image and on any pixel that does
+not match the `.expect` file next to the stage.
 
 ```sh
 $WHERE/bin/render_usd hydra/test/assets/cubes.usda cubes.ppm 480 270
@@ -34,7 +38,8 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
   left-handed orientation, geometry subsets with their own material.
 - UsdPreviewSurface: diffuseColor (value or one texture), emissiveColor, roughness, metallic, opacity and
   opacityThreshold, ior, clearcoat. Meshes without a material use `displayColor`.
-- One distant light (the engine's sun) and dome lights as a sky of one colour. With no lights the engine's
+- One distant light (the engine's sun; intensity, exposure, angle and normalize) and dome lights as a sky of
+  one colour. With no lights the engine's
   gradient sky lights the stage.
 - Perspective cameras, including roll.
 - AOVs: `color` (linear float). `normal` is written but has no test yet. The picture refines pass by pass
@@ -63,6 +68,6 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 - Textures other than diffuseColor; texture transforms and wrap modes; MaterialX.
 - Depth of field, orthographic cameras, motion blur.
 - The denoiser (it needs OIDN with CUDA; the delegate keeps it off).
-- Distant light intensity is passed straight to the engine's sun irradiance; it is not calibrated against
-  other renderers.
+- Light levels have not been compared against another renderer.
+- The `normal` AOV is in the engine's space (after the up-axis turn), not the stage's or the camera's.
 - Windows: untested. The C API builds on Linux only so far.

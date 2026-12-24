@@ -17,7 +17,7 @@ public:
     void Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *renderParam, HdDirtyBits *dirtyBits) override;
 
     TfToken type;
-    /// colour × intensity × 2^exposure, in linear RGB.
+    /// Linear RGB. A dome light: its radiance. A distant light: the irradiance on a surface facing it.
     GfVec3f light{0.0f};
     /// Unit vector from the scene towards a distant light.
     GfVec3f towards{0.0f, 1.0f, 0.0f};

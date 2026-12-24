@@ -1,0 +1,4 @@
+# u v r g b tolerance (sRGB, 480x270, 64 passes)
+0.50 0.45 0.51 0.37 0.28 0.08   pillar, standing along Z
+0.40 0.62 0.44 0.52 0.66 0.08   floor under the default sky
+0.10 0.90 0.49 0.46 0.44 0.08   below the horizon
