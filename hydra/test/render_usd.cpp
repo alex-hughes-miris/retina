@@ -35,6 +35,7 @@
 #include "pxr/usdImaging/usdImaging/delegate.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -174,10 +175,31 @@ int main(int argc, char **argv)
         HdEngine engine;
         HdTaskSharedPtrVector tasks = {std::make_shared<DrawTask>(pass, state)};
         int passes = 0;
+        // The first pass also syncs the scene and builds the engine, so it is timed apart.
+        const auto begun = std::chrono::steady_clock::now();
+        auto first = begun;
         do {
             engine.Execute(index.get(), &tasks);
-            ++passes;
+            if (++passes == 1) {
+                first = std::chrono::steady_clock::now();
+            }
         } while (!pass->IsConverged() && passes < 100000);
+        const auto done = std::chrono::steady_clock::now();
+        std::printf("timing: first pass (sync, build, 1 pass) %.2f s, %d more passes %.2f s\n",
+                    std::chrono::duration<double>(first - begun).count(), passes - 1,
+                    std::chrono::duration<double>(done - first).count());
+        if (const char *linear = std::getenv("HDRETINA_TEST_PFM")) {
+            // Linear light, as the colour buffer holds it: PFM rows run bottom-up, like the buffer.
+            if (FILE *pfm = std::fopen(linear, "wb")) {
+                std::fprintf(pfm, "PF\n%d %d\n-1.0\n", width, height);
+                const float *raw = static_cast<const float *>(color->Map());
+                for (size_t i = 0; i < size_t(width) * height; ++i) {
+                    std::fwrite(raw + i * 4, sizeof(float), 3, pfm);
+                }
+                color->Unmap();
+                std::fclose(pfm);
+            }
+        }
 
         const float *pixels = static_cast<const float *>(color->Map());
         FILE *f = std::fopen(argv[2], "wb");
