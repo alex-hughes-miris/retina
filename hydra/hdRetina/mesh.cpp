@@ -81,9 +81,13 @@ template <typename T>
 bool TriangulateFaceVarying(HdMeshUtil const &util, VtArray<T> const &values, HdType type, VtArray<T> *out)
 {
     VtValue result;
-    if (util.ComputeTriangulatedFaceVaryingPrimvar(values.cdata(), int(values.size()), type, &result)
-            != HdMeshComputationResult::Success
-        || !result.IsHolding<VtArray<T>>()) {
+    const HdMeshComputationResult done = util.ComputeTriangulatedFaceVaryingPrimvar(values.cdata(), int(values.size()), type, &result);
+    if (done == HdMeshComputationResult::Unchanged) {
+        // A mesh of triangles only needs no work: its corners are already the triangles' corners.
+        *out = values;
+        return true;
+    }
+    if (done != HdMeshComputationResult::Success || !result.IsHolding<VtArray<T>>()) {
         return false;
     }
     *out = result.UncheckedGet<VtArray<T>>();
