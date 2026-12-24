@@ -156,7 +156,11 @@ priv fn tabla_srgb() -> Vec<u32> {
 }
 
 priv fn empaqueta_capa(foto: image.Image, formato: u32, srgb: Vec<u32>) -> Vec<u32> {
-    let a = piramide(foto, formato == motor.gpu.COLOR_SRGB)
+    empaqueta_piramide(piramide(foto, formato == motor.gpu.COLOR_SRGB), formato, srgb)
+}
+
+/// Lo mismo, con la pirámide de la foto ya hecha: de color si el formato es COLOR_SRGB, de datos si no.
+priv fn empaqueta_piramide(a: Vec<u32>, formato: u32, srgb: Vec<u32>) -> Vec<u32> {
     let inicio = a[3].to_u64()
     let b: Vec<u32> = Vec.with_capacity(if formato == motor.gpu.DATOS_RGB { a.len() } else { a.len() / 2 + 32 })
     if formato == motor.gpu.COLOR_SRGB {
@@ -188,19 +192,49 @@ priv fn empaqueta_capa(foto: image.Image, formato: u32, srgb: Vec<u32>) -> Vec<u
     b
 }
 
-priv fn sube_imagenes(mut g: motor.gpu.Gpu, e: Escena, modo: FiltroImagenes) -> (Vec<ImagenGpu>, motor.gpu.BancoFoto, bool)
-needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
+/// Una pirámide por preparar: la foto `foto` de la escena (desde cero), como color o como datos.
+@derive(Copy)
+pub struct Piramide { foto: u64, color: bool }
+
+/// Preparar las pirámides es casi todo lo que tarda en abrirse una escena con muchas fotos.
+/// `Render.nuevo` las hace una tras otra; quien tenga `std.tasks.Tasks` puede pasar
+/// `piramides_en_paralelo` a `Render.nuevo_con` y usar todos los núcleos.
+pub fn piramides_en_serie(e: Escena, p: [Piramide]) -> Vec<Vec<u32>> {
+    let v: Vec<Vec<u32>> = []
+    for x in p { v.push(piramide(e.imagenes[x.foto], x.color)) }
+    v
+}
+
+pub fn piramides_en_paralelo(e: Escena, p: [Piramide]) -> Vec<Vec<u32>> needs { std.tasks.Tasks } {
+    std.tasks.par_map(p, { x => piramide(e.imagenes[x.foto], x.color) })
+}
+
+// De tanda en tanda, para no tener en memoria a la vez las pirámides de cientos de fotos.
+priv const TANDA_PIRAMIDES: u64 = 32
+
+priv fn sube_imagenes(mut g: motor.gpu.Gpu, e: Escena, modo: FiltroImagenes, prepara: |Escena, [Piramide]| -> Vec<Vec<u32>> from { prepara }) -> (Vec<ImagenGpu>, motor.gpu.BancoFoto, bool)
+from { prepara } needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let plan = plan_fotos(e, modo)?
     let dirs = plan.imagenes
+    let pedidas: Vec<Piramide> = []
+    for i in 1..plan.usos.len() {
+        if (plan.usos[i] & COMO_COLOR) != 0 { pedidas.push(Piramide { foto: i - 1, color: true }) }
+        if (plan.usos[i] & (COMO_MATERIAL | COMO_NORMAL)) != 0 { pedidas.push(Piramide { foto: i - 1, color: false }) }
+    }
     let vk = g.funciones_foto()?
     let vistas: Vec<motor.gpu.CapasFoto> = Vec.filled(motor.gpu.MAX_VISTAS, motor.gpu.CapasFoto {})
     if plan.lotes.len() == 0 {
         let vacio: Vec<f32> = []
-        for i in 1..plan.usos.len() {
-            if plan.usos[i] == 0 { continue }
-            let foto = e.imagenes[i - 1]
-            if (plan.usos[i] & COMO_COLOR) != 0 { dirs[i].color = sube(mut g, vacio, piramide(foto, true))?.dir }
-            if (plan.usos[i] & (COMO_MATERIAL | COMO_NORMAL)) != 0 { dirs[i].datos = sube(mut g, vacio, piramide(foto, false))?.dir }
+        let hechas: u64 = 0
+        while hechas < pedidas.len() {
+            let fin = std.num.min(hechas + TANDA_PIRAMIDES, pedidas.len())
+            let listas = prepara(e, pedidas[hechas..fin])
+            for j in 0..listas.len() {
+                let p = pedidas[hechas + j]
+                let dir = sube(mut g, vacio, listas[j])?.dir
+                if p.color { dirs[p.foto + 1].color = dir } else { dirs[p.foto + 1].datos = dir }
+            }
+            hechas = fin
         }
         // El conjunto se declara en el mismo SPV aunque la especialización
         // quite todas las lecturas. Una sola vista basta para cubrirlo.
@@ -215,14 +249,17 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
         vistas[k] = g.imagen(vk, l.w, l.h, l.capas, l.formato, l.bordes)?
     }
     let srgb = tabla_srgb()
-    for i in 1..dirs.len() {
-        for id in [dirs[i].color, dirs[i].datos] {
-            if id == 0 { continue }
+    let hechas: u64 = 0
+    while hechas < pedidas.len() {
+        let fin = std.num.min(hechas + TANDA_PIRAMIDES, pedidas.len())
+        let listas = prepara(e, pedidas[hechas..fin])
+        for j in 0..listas.len() {
+            let p = pedidas[hechas + j]
+            let id = if p.color { dirs[p.foto + 1].color } else { dirs[p.foto + 1].datos }
             let k = id & 255
-            let fila = ((id >> 8) & 255).to_u32()
-            let p = empaqueta_capa(e.imagenes[i - 1], plan.lotes[k].formato, srgb)
-            g.sube_capa(vk, vistas[k], fila, p)?
+            g.sube_capa(vk, vistas[k], ((id >> 8) & 255).to_u32(), empaqueta_piramide(listas[j], plan.lotes[k].formato, srgb))?
         }
+        hechas = fin
     }
     let banco = g.banco(vk, vistas)?
     (dirs, banco, true)

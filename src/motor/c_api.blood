@@ -327,12 +327,12 @@ pub fn c_configure(h: u64, ancho: u32, alto: u32, instantes: u32, muestras: u32,
     })
 }
 
-priv fn abre(mut m: Motor, carpeta: str) -> i32 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs } {
+priv fn abre(mut m: Motor, carpeta: str) -> i32 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.tasks.Tasks } {
     let spv = Shaders.lee(carpeta) catch { _ => {
         m.fallo = "no se han podido leer los shaders de $carpeta"
         return C_NO_SHADERS
     } }
-    let r = Render.nuevo(m.a, m.e, spv) catch { motor.gpu.Error { donde, codigo } => {
+    let r = Render.nuevo_con(m.a, m.e, spv, piramides_en_paralelo) catch { motor.gpu.Error { donde, codigo } => {
         m.fallo = donde.clone()
         m.codigo = codigo
         return C_GPU
@@ -344,7 +344,7 @@ priv fn abre(mut m: Motor, carpeta: str) -> i32 needs { std.Unsafe, motor.nativo
 /// Opens the GPU and uploads the scene. `carpeta` is the folder with the compiled shaders (*.spv), in UTF-8.
 @export("retina_open")
 pub fn c_open(h: u64, carpeta: [u8]) -> i32 {
-    provide { std.Unsafe } { provide { motor.nativo.Win, motor.nativo.Llama } { provide { std.sys.SystemFs } {
+    provide { std.Unsafe } { provide { motor.nativo.Win, motor.nativo.Llama } { provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         con(h, { mut m =>
             if m.r.len() != 0 { return C_BAD_STATE }
             if m.e.objetos.len() == 0 { m.fallo = "la escena no tiene objetos"; return C_BAD_STATE }

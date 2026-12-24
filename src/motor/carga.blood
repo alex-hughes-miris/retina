@@ -80,6 +80,12 @@ priv fn comprueba_uv(mat: Material, uv_aparte: bool) fails { motor.gpu.Error } {
 
 pub fn Render.nuevo(pide: Ajustes, e: Escena, spv: Shaders) -> Render
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
+    Render.nuevo_con(pide, e, spv, piramides_en_serie)?
+}
+
+/// Como `nuevo`, con quien prepara las pirámides de las fotos: `piramides_en_serie` o `piramides_en_paralelo`.
+pub fn Render.nuevo_con(pide: Ajustes, e: Escena, spv: Shaders, prepara: |Escena, [Piramide]| -> Vec<Vec<u32>> from { prepara }) -> Render
+from { prepara } needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     // De aquí en adelante, `a` lleva el tamaño al que se traza. El de la salida lo da `Render.mide`.
     let detalle = std.num.clamp(pide.detalle, 1, 4)
     let a = Ajustes { ancho: pide.ancho * detalle, alto: pide.alto * detalle, detalle, ..pide }
@@ -106,7 +112,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
         }
         opciones = opciones | TUBOS
     }
-    let (imagenes, banco, nativas) = sube_imagenes(mut g, e, a.filtro_imagenes)?
+    let (imagenes, banco, nativas) = sube_imagenes(mut g, e, a.filtro_imagenes, prepara)?
     if nativas { opciones = opciones | IMAGENES_VK }
     let trazador = trazador_de(mut g, programas, opciones)?
     let piel = g.tuberia(spv.piel)?
