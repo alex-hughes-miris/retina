@@ -20,6 +20,8 @@ struct HdRetinaTexture {
     GfVec4f bias{0.0f};
     /// True when the file says its numbers are data, not sRGB colour.
     bool raw = false;
+    /// Texture coordinate set its reader names; empty when it names none.
+    std::string stName;
 
     bool Wired() const { return !file.empty(); }
     /// Everything that changes the pixels made from it.
@@ -38,6 +40,8 @@ struct HdRetinaSurface {
     float clearcoat = 0.0f;
     float clearcoatRoughness = 0.01f;
     float normalScale = 1.0f;
+    /// Name of the texture coordinate set the textures read, when a reader names one.
+    std::string stName;
     HdRetinaTexture diffuseTexture, emissiveTexture, roughnessTexture, metallicTexture, opacityTexture, normalTexture;
 };
 

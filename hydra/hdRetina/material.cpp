@@ -30,6 +30,8 @@ TF_DEFINE_PRIVATE_TOKENS(
     (raw)
     (st)
     (UsdTransform2d)
+    (varname)
+    ((in, "in"))
     (r)
     (g)
     (b)
@@ -109,6 +111,19 @@ HdRetinaTexture Wired(HdMaterialNetwork2 const &network, HdMaterialNode2 const &
         auto reader = network.nodes.find(st->second.front().upstreamNode);
         if (reader != network.nodes.end() && reader->second.nodeTypeId == _tokens->UsdTransform2d) {
             TF_WARN("hdRetina: %s moves its texture coordinates with a UsdTransform2d, which is not applied", id.GetText());
+            auto in = reader->second.inputConnections.find(_tokens->in);
+            reader = in != reader->second.inputConnections.end() && !in->second.empty() ? network.nodes.find(in->second.front().upstreamNode)
+                                                                                         : network.nodes.end();
+        }
+        if (reader != network.nodes.end()) {
+            auto name = reader->second.parameters.find(_tokens->varname);
+            if (name != reader->second.parameters.end()) {
+                if (name->second.IsHolding<TfToken>()) {
+                    out.stName = name->second.UncheckedGet<TfToken>().GetString();
+                } else if (name->second.IsHolding<std::string>()) {
+                    out.stName = name->second.UncheckedGet<std::string>();
+                }
+            }
         }
     }
     return out;
@@ -148,6 +163,12 @@ void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *rende
                 surface.metallicTexture = Wired(network, s, _tokens->metallic, GetId());
                 surface.opacityTexture = Wired(network, s, _tokens->opacity, GetId());
                 surface.normalTexture = Wired(network, s, _tokens->normal, GetId());
+                for (HdRetinaTexture const *t : {&surface.diffuseTexture, &surface.emissiveTexture, &surface.roughnessTexture,
+                                                 &surface.metallicTexture, &surface.opacityTexture, &surface.normalTexture}) {
+                    if (surface.stName.empty() && t->Wired()) {
+                        surface.stName = t->stName;
+                    }
+                }
             } else if (node != network.nodes.end()) {
                 TF_WARN("hdRetina: %s uses %s; only UsdPreviewSurface is understood", GetId().GetText(),
                         node->second.nodeTypeId.GetText());

@@ -125,6 +125,28 @@ float ToSrgb(float v)
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
 }
 
+/// Halves a picture, averaging each two by two block, until its longer side fits `limit`.
+void Shrink(Loaded *image, int limit)
+{
+    while (std::max(image->width, image->height) > limit && image->width > 1 && image->height > 1) {
+        const int w = image->width / 2, h = image->height / 2;
+        std::vector<uint8_t> half(size_t(w) * h * 4);
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *a = &image->rgba[size_t(2 * y) * image->width * 4];
+            const uint8_t *b = a + size_t(image->width) * 4;
+            uint8_t *to = &half[size_t(y) * w * 4];
+            for (int x = 0; x < w; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    to[x * 4 + c] = uint8_t((a[x * 8 + c] + a[x * 8 + 4 + c] + b[x * 8 + c] + b[x * 8 + 4 + c] + 2) / 4);
+                }
+            }
+        }
+        image->rgba.swap(half);
+        image->width = w;
+        image->height = h;
+    }
+}
+
 Loaded LoadImage(std::string const &path)
 {
     Loaded out;
@@ -191,6 +213,7 @@ Loaded LoadImage(std::string const &path)
 
 /// Image files read once per build, and the pictures made from them for the engine.
 struct ImageShelf {
+    int limit = 4096;
     std::map<std::string, Loaded> files;
     std::map<std::string, uint32_t> made;
 
@@ -202,6 +225,7 @@ struct ImageShelf {
             if (known->second.Empty()) {
                 TF_WARN("hdRetina: cannot read the image %s", path.c_str());
             }
+            Shrink(&known->second, limit);
         }
         return known->second;
     }
@@ -295,6 +319,8 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
 
     // Materials first: meshes name them triangle by triangle.
     ImageShelf shelf;
+    // The engine takes pictures up to 4096 on a side; the default keeps big texture sets within memory.
+    shelf.limit = std::clamp(_delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->maxTextureSize, 2048), 16, 4096);
     auto give = [&](std::string const &key, int w, int h, std::vector<uint8_t> const &pixels, uint32_t *id) {
         if (!_Check(retina_add_image(_engine, uint32_t(w), uint32_t(h), pixels.data(), pixels.size(), id), "retina_add_image")) {
             return false;

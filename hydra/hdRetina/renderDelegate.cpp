@@ -8,6 +8,7 @@
 #include "scene.h"
 
 #include "pxr/imaging/hd/camera.h"
+#include "pxr/imaging/hd/extComputation.h"
 #include "pxr/imaging/hd/instancer.h"
 #include "pxr/imaging/hd/resourceRegistry.h"
 #include "pxr/imaging/hd/tokens.h"
@@ -38,6 +39,7 @@ void HdRetinaRenderDelegate::_Initialize()
         {"Bounces", HdRetinaRenderSettingsTokens->bounces, VtValue(6)},
         {"Stage up axis (Y or Z)", HdRetinaRenderSettingsTokens->upAxis, VtValue(std::string("Y"))},
         {"Stage metres per unit", HdRetinaRenderSettingsTokens->metersPerUnit, VtValue(1.0)},
+        {"Longest side of a texture, in pixels", HdRetinaRenderSettingsTokens->maxTextureSize, VtValue(2048)},
     };
     _PopulateDefaultSettings(_settingDescriptors);
 }
@@ -57,6 +59,8 @@ const TfTokenVector &HdRetinaRenderDelegate::GetSupportedSprimTypes() const
 {
     static const TfTokenVector types = {
         HdPrimTypeTokens->camera, HdPrimTypeTokens->material, HdPrimTypeTokens->distantLight, HdPrimTypeTokens->domeLight,
+        // Skinned meshes get their points from a computation.
+        HdPrimTypeTokens->extComputation,
     };
     return types;
 }
@@ -135,12 +139,18 @@ HdSprim *HdRetinaRenderDelegate::CreateSprim(TfToken const &typeId, SdfPath cons
         _param->Touch();
         return light;
     }
+    if (typeId == HdPrimTypeTokens->extComputation) {
+        return new HdExtComputation(sprimId);
+    }
     TF_CODING_ERROR("Unknown Sprim type %s", typeId.GetText());
     return nullptr;
 }
 
 HdSprim *HdRetinaRenderDelegate::CreateFallbackSprim(TfToken const &typeId)
 {
+    if (typeId == HdPrimTypeTokens->extComputation) {
+        return new HdExtComputation(SdfPath::EmptyPath());
+    }
     if (typeId == HdPrimTypeTokens->camera) {
         return new HdCamera(SdfPath::EmptyPath());
     }

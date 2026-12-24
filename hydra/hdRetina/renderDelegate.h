@@ -16,7 +16,8 @@ class HdRetinaRenderParam;
     ((passes, "retina:passes"))                 \
     ((bounces, "retina:bounces"))               \
     ((upAxis, "retina:upAxis"))                 \
-    ((metersPerUnit, "retina:metersPerUnit"))
+    ((metersPerUnit, "retina:metersPerUnit"))   \
+    ((maxTextureSize, "retina:maxTextureSize"))
 
 TF_DECLARE_PUBLIC_TOKENS(HdRetinaRenderSettingsTokens, , HDRETINA_RENDER_SETTINGS_TOKENS);
 

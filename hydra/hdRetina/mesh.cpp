@@ -1,9 +1,12 @@
 #include "mesh.h"
+#include "material.h"
 #include "scene.h"
 
 #include "pxr/base/gf/vec2f.h"
 #include "pxr/base/gf/vec3i.h"
+#include "pxr/imaging/hd/extComputationUtils.h"
 #include "pxr/imaging/hd/meshUtil.h"
+#include "pxr/imaging/hd/renderIndex.h"
 #include "pxr/imaging/hd/sceneDelegate.h"
 #include "pxr/imaging/hd/tokens.h"
 #include "pxr/imaging/hd/vtBufferSource.h"
@@ -61,11 +64,46 @@ struct Primvar {
     bool found = false;
 };
 
+const HdInterpolation all[] = {
+    HdInterpolationConstant, HdInterpolationUniform, HdInterpolationVarying, HdInterpolationVertex, HdInterpolationFaceVarying,
+};
+
+/// A primvar that a computation produces, such as the points of a skinned mesh. Empty when `name` is not one.
+VtValue Computed(HdSceneDelegate *sceneDelegate, SdfPath const &id, TfToken const &name)
+{
+    for (HdInterpolation interpolation : all) {
+        HdExtComputationPrimvarDescriptorVector wanted;
+        for (HdExtComputationPrimvarDescriptor const &pv : sceneDelegate->GetExtComputationPrimvarDescriptors(id, interpolation)) {
+            if (pv.name == name) {
+                wanted.push_back(pv);
+            }
+        }
+        if (!wanted.empty()) {
+            const HdExtComputationUtils::ValueStore values = HdExtComputationUtils::GetComputedPrimvarValues(wanted, sceneDelegate);
+            auto it = values.find(name);
+            if (it != values.end()) {
+                return it->second;
+            }
+        }
+    }
+    return VtValue();
+}
+
+/// The first texture coordinate set of the mesh, for materials that do not name one it has.
+Primvar AnyUvs(HdSceneDelegate *sceneDelegate, SdfPath const &id)
+{
+    for (HdInterpolation interpolation : {HdInterpolationFaceVarying, HdInterpolationVertex, HdInterpolationVarying}) {
+        for (HdPrimvarDescriptor const &pv : sceneDelegate->GetPrimvarDescriptors(id, interpolation)) {
+            if (pv.role == HdPrimvarRoleTokens->textureCoordinate) {
+                return Primvar{sceneDelegate->Get(id, pv.name), interpolation, true};
+            }
+        }
+    }
+    return Primvar{};
+}
+
 Primvar FindPrimvar(HdSceneDelegate *sceneDelegate, SdfPath const &id, TfToken const &name)
 {
-    static const HdInterpolation all[] = {
-        HdInterpolationConstant, HdInterpolationUniform, HdInterpolationVarying, HdInterpolationVertex, HdInterpolationFaceVarying,
-    };
     for (HdInterpolation interpolation : all) {
         for (HdPrimvarDescriptor const &pv : sceneDelegate->GetPrimvarDescriptors(id, interpolation)) {
             if (pv.name == name) {
@@ -106,7 +144,11 @@ void HdRetinaMesh::_Rebuild(HdSceneDelegate *sceneDelegate)
     triangleMaterials.clear();
     triangleFaces.clear();
 
-    const VtValue pointsValue = sceneDelegate->Get(id, HdTokens->points);
+    // A skinned mesh has its points computed; any other holds them.
+    VtValue pointsValue = Computed(sceneDelegate, id, HdTokens->points);
+    if (pointsValue.IsEmpty()) {
+        pointsValue = sceneDelegate->Get(id, HdTokens->points);
+    }
     if (!pointsValue.IsHolding<VtVec3fArray>()) {
         return;
     }
@@ -142,7 +184,27 @@ void HdRetinaMesh::_Rebuild(HdSceneDelegate *sceneDelegate)
         }
     }
     VtVec2fArray pointUvs, cornerUvs;
-    Primvar st = FindPrimvar(sceneDelegate, id, _tokens->st);
+    // Materials say which coordinate set their textures read; the mesh's own material speaks first.
+    TfToken stName = _tokens->st;
+    {
+        HdRenderIndex &index = sceneDelegate->GetRenderIndex();
+        SdfPathVector bound = {GetMaterialId()};
+        for (HdGeomSubset const &subset : topology.GetGeomSubsets()) {
+            bound.push_back(subset.materialId);
+        }
+        for (SdfPath const &path : bound) {
+            const HdSprim *sprim = path.IsEmpty() ? nullptr : index.GetSprim(HdPrimTypeTokens->material, path);
+            const HdRetinaMaterial *material = dynamic_cast<const HdRetinaMaterial *>(sprim);
+            if (material && !material->surface.stName.empty()) {
+                stName = TfToken(material->surface.stName);
+                break;
+            }
+        }
+    }
+    Primvar st = FindPrimvar(sceneDelegate, id, stName);
+    if (!st.found) {
+        st = AnyUvs(sceneDelegate, id);
+    }
     if (st.found && st.value.IsHolding<VtVec2fArray>()) {
         const VtVec2fArray v = st.value.UncheckedGet<VtVec2fArray>();
         if ((st.interpolation == HdInterpolationVertex || st.interpolation == HdInterpolationVarying) && v.size() == p.size()) {
