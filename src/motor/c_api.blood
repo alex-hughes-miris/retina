@@ -356,6 +356,33 @@ priv fn lee_plano(mut m: Motor, plano: u32, mut sale: [f32]) -> i32 needs { std.
     C_OK
 }
 
+priv fn lee_primero(mut m: Motor, mut lejos: [f32], mut objetos: [u32], mut triangulos: [u32]) -> i32
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } {
+    if m.r.len() == 0 { return C_BAD_STATE }
+    let n = m.r[0].a.ancho.to_u64() * m.r[0].a.alto.to_u64()
+    if lejos.len() != n || objetos.len() != n || triangulos.len() != n { return C_BAD_ARGUMENT }
+    let v = m.r[0].primero() catch { motor.gpu.Error { donde, codigo } => {
+        m.fallo = donde.clone()
+        m.codigo = codigo
+        return C_GPU
+    } }
+    for i in 0..n {
+        lejos[i] = std.f32.from_bits(v[i * 3])
+        objetos[i] = v[i * 3 + 1]
+        triangulos[i] = v[i * 3 + 2]
+    }
+    C_OK
+}
+
+/// What each pixel sees first through its centre, as of the last render: the distance from the camera along
+/// its viewing axis in metres (negative where it sees nothing), the object id and the triangle within its mesh
+/// (both 0xFFFFFFFF where it sees nothing). Each array holds `ancho` × `alto` values, first row on top.
+/// Cut-out materials count as solid. Needs primero.spv among the shaders.
+@export("retina_read_first_hit")
+pub fn c_read_first_hit(h: u64, mut lejos: [f32], mut objetos: [u32], mut triangulos: [u32]) -> i32 {
+    provide { std.Unsafe } { provide { motor.nativo.Win, motor.nativo.Llama } { con(h, { mut m => lee_primero(mut m, mut lejos, mut objetos, mut triangulos) }) } }
+}
+
 /// One of the traced planes: `ancho` × `alto` × 3 floats in linear RGB, first row on top.
 @export("retina_read_plane")
 pub fn c_read_plane(h: u64, plano: u32, mut valores: [f32]) -> i32 {

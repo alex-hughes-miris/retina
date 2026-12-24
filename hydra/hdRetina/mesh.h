@@ -28,6 +28,8 @@ public:
     std::vector<uint32_t> indices;
     /// Material of each triangle where geometry subsets bind their own; empty paths use the mesh's.
     std::vector<SdfPath> triangleMaterials;
+    /// The face of the authored mesh each triangle came from.
+    std::vector<int> triangleFaces;
     GfMatrix4d transform{1.0};
     GfVec3f displayColor{0.8f};
     bool hasDisplayColor = false;

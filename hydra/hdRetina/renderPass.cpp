@@ -18,6 +18,8 @@
 #include "pxr/imaging/hd/tokens.h"
 #include "pxr/imaging/hio/image.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <string>
@@ -157,7 +159,10 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     if (up == "Z" || up == "z") {
         _toEngine.SetRotate(GfRotation(GfVec3d(1.0, 0.0, 0.0), -90.0));
     }
-    _toEngine = _toEngine * GfMatrix4d().SetScale(metres > 0.0 ? metres : 1.0);
+    _metres = metres > 0.0 ? metres : 1.0;
+    _toEngine = _toEngine * GfMatrix4d().SetScale(_metres);
+    _objectPrimIds.clear();
+    _objectFaces.clear();
 
     // Materials first: meshes name them triangle by triangle.
     std::map<std::string, uint32_t> images;
@@ -247,6 +252,8 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         if (!_Check(retina_add_object(_engine, meshId, material, t, 12, &objectId), "retina_add_object")) {
             return false;
         }
+        _objectPrimIds.push_back(mesh->GetPrimId());
+        _objectFaces.push_back(&mesh->triangleFaces);
         ++objects;
     }
     if (objects == 0) {
@@ -303,24 +310,89 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     return true;
 }
 
+void HdRetinaRenderPass::_WriteFirstHit(HdRetinaRenderBuffer *depth, HdRetinaRenderBuffer *primId,
+                                        HdRetinaRenderBuffer *instanceId, HdRetinaRenderBuffer *elementId)
+{
+    const size_t count = size_t(_width) * _height;
+    std::vector<float> metres(count);
+    std::vector<uint32_t> objects(count), triangles(count);
+    if (!_Check(retina_read_first_hit(_engine, metres.data(), count, objects.data(), count, triangles.data(), count),
+                "retina_read_first_hit")) {
+        return;
+    }
+    if (depth) {
+        // Hydra wants the depth a rasterizer would have written: 0 at the near plane, 1 at the far one.
+        std::vector<float> ndc(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (metres[i] < 0.0f) {
+                ndc[i] = 1.0f;
+                continue;
+            }
+            const double z = -double(metres[i]) / _metres;
+            const double w = z * _projection[2][3] + _projection[3][3];
+            const double d = w != 0.0 ? (z * _projection[2][2] + _projection[3][2]) / w : 1.0;
+            ndc[i] = float(std::clamp((d + 1.0) * 0.5, 0.0, 1.0));
+        }
+        depth->Write(ndc.data(), _width, _height, 1, 1.0f);
+    }
+    std::vector<int32_t> ids(count);
+    if (primId) {
+        for (size_t i = 0; i < count; ++i) {
+            ids[i] = objects[i] < _objectPrimIds.size() ? _objectPrimIds[objects[i]] : -1;
+        }
+        primId->WriteInt(ids.data(), _width, _height);
+    }
+    if (instanceId) {
+        for (size_t i = 0; i < count; ++i) {
+            ids[i] = objects[i] < _objectPrimIds.size() ? 0 : -1;
+        }
+        instanceId->WriteInt(ids.data(), _width, _height);
+    }
+    if (elementId) {
+        for (size_t i = 0; i < count; ++i) {
+            ids[i] = -1;
+            if (objects[i] < _objectFaces.size()) {
+                std::vector<int> const &faces = *_objectFaces[objects[i]];
+                ids[i] = triangles[i] < faces.size() ? faces[triangles[i]] : int32_t(triangles[i]);
+            }
+        }
+        elementId->WriteInt(ids.data(), _width, _height);
+    }
+}
+
 void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassState, TfTokenVector const &)
 {
     EnterThread();
-    HdRetinaRenderBuffer *color = nullptr;
-    HdRetinaRenderBuffer *normal = nullptr;
+    HdRetinaRenderBuffer *color = nullptr, *normal = nullptr, *depth = nullptr;
+    HdRetinaRenderBuffer *primId = nullptr, *instanceId = nullptr, *elementId = nullptr;
+    HdRetinaRenderBuffer *any = nullptr;
     for (HdRenderPassAovBinding const &binding : renderPassState->GetAovBindings()) {
         auto *buffer = static_cast<HdRetinaRenderBuffer *>(binding.renderBuffer);
+        if (!buffer) {
+            continue;
+        }
         if (binding.aovName == HdAovTokens->color) {
             color = buffer;
         } else if (binding.aovName == HdAovTokens->normal) {
             normal = buffer;
+        } else if (binding.aovName == HdAovTokens->depth) {
+            depth = buffer;
+        } else if (binding.aovName == HdAovTokens->primId) {
+            primId = buffer;
+        } else if (binding.aovName == HdAovTokens->instanceId) {
+            instanceId = buffer;
+        } else if (binding.aovName == HdAovTokens->elementId) {
+            elementId = buffer;
+        } else {
+            continue;
         }
+        any = any ? any : buffer;
     }
-    HdRetinaRenderBuffer *any = color ? color : normal;
     if (!any || any->GetWidth() == 0 || any->GetHeight() == 0) {
         _converged = true;
         return;
     }
+    HdRetinaRenderBuffer *const bound[] = {color, normal, depth, primId, instanceId, elementId};
     const unsigned int width = any->GetWidth();
     const unsigned int height = any->GetHeight();
 
@@ -338,7 +410,7 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
     }
     if (_broken || !_open) {
         _converged = true;
-        for (HdRetinaRenderBuffer *b : {color, normal}) {
+        for (HdRetinaRenderBuffer *b : bound) {
             if (b) {
                 b->SetConverged(true);
             }
@@ -375,6 +447,7 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
     if (restart) {
         _passes = 0;
         _converged = false;
+        _firstHitRead = false;
         _sum.assign(size_t(width) * height * 3, 0.0);
     }
 
@@ -405,8 +478,12 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
             }
         }
     }
+    if (!_firstHitRead && _passes > 0 && (depth || primId || instanceId || elementId)) {
+        _WriteFirstHit(depth, primId, instanceId, elementId);
+        _firstHitRead = true;
+    }
     _converged = _passes >= _targetPasses;
-    for (HdRetinaRenderBuffer *b : {color, normal}) {
+    for (HdRetinaRenderBuffer *b : bound) {
         if (b) {
             b->SetConverged(_converged);
         }

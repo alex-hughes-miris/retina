@@ -12,6 +12,7 @@ pub extern service Win {
     fn copia_u32(a: u64, @ptr de: [u32], n: u64) -> u64 = "memcpy";
     fn trae_u8(@ptr mut a: [u8], de: u64, n: u64) -> u64 = "memcpy";
     fn trae_f32(@ptr mut a: [f32], de: u64, n: u64) -> u64 = "memcpy";
+    fn trae_u32(@ptr mut a: [u32], de: u64, n: u64) -> u64 = "memcpy";
     fn rellena(a: u64, valor: i32, n: u64) -> u64 = "memset";
     fn abre_archivo(ruta: std.ffi.CStr, acceso: u32, comparte: u32, seguridad: u64, modo: u32, marcas: u32, plantilla: u64) -> u64 = "CreateFileA";
     fn cierra(asa: u64) -> i32 = "CloseHandle";

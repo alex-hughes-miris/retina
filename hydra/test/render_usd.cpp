@@ -153,10 +153,20 @@ int main(int argc, char **argv)
         HdRenderPassSharedPtr pass =
             renderDelegate->CreateRenderPass(index.get(), HdRprimCollection(HdTokens->geometry, HdReprSelector(HdReprTokens->smoothHull)));
         HdRenderPassStateSharedPtr state = renderDelegate->CreateRenderPassState();
-        HdRenderPassAovBinding binding;
+        std::unique_ptr<HdRenderBuffer> depth(
+            static_cast<HdRenderBuffer *>(renderDelegate->CreateBprim(HdPrimTypeTokens->renderBuffer, SdfPath("/depthBuffer"))));
+        depth->Allocate(GfVec3i(width, height, 1), HdFormatFloat32, false);
+        std::unique_ptr<HdRenderBuffer> primId(
+            static_cast<HdRenderBuffer *>(renderDelegate->CreateBprim(HdPrimTypeTokens->renderBuffer, SdfPath("/primIdBuffer"))));
+        primId->Allocate(GfVec3i(width, height, 1), HdFormatInt32, false);
+        HdRenderPassAovBinding binding, depthBinding, primIdBinding;
         binding.aovName = HdAovTokens->color;
         binding.renderBuffer = color.get();
-        state->SetAovBindings({binding});
+        depthBinding.aovName = HdAovTokens->depth;
+        depthBinding.renderBuffer = depth.get();
+        primIdBinding.aovName = HdAovTokens->primId;
+        primIdBinding.renderBuffer = primId.get();
+        state->SetAovBindings({binding, depthBinding, primIdBinding});
         state->SetCamera(camera);
         state->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), width, height)));
         state->SetOverrideWindowPolicy(CameraUtilFit);
@@ -195,9 +205,32 @@ int main(int argc, char **argv)
         }
         std::fclose(f);
         color->Unmap();
+        depth->Unmap();
+        primId->Unmap();
         const double mean = sum / (double(width) * height * 3);
         std::printf("%dx%d, %d passes, mean linear light %.4f\n", width, height, passes, mean);
         failed = mean > 0.0 ? 0 : 1;
+
+        // Depth and ids: where a prim is seen the depth must lie strictly between the planes, and where
+        // nothing is seen it must be the far plane. The prim under the centre is printed for the .expect file.
+        const float *z = static_cast<const float *>(depth->Map());
+        const int32_t *ids = static_cast<const int32_t *>(primId->Map());
+        size_t seen = 0, wrong = 0;
+        for (size_t i = 0; i < size_t(width) * height; ++i) {
+            const bool hit = ids[i] >= 0;
+            seen += hit;
+            wrong += hit ? !(z[i] > 0.0f && z[i] < 1.0f) : z[i] != 1.0f;
+        }
+        auto primAt = [&](double u, double v) {
+            const int x = std::clamp(int(u * width), 0, width - 1), y = std::clamp(int(v * height), 0, height - 1);
+            const int32_t id = ids[size_t(height - 1 - y) * width + x];
+            return id >= 0 ? index->GetRprimPathFromPrimId(id) : SdfPath();
+        };
+        std::printf("%zu pixels see a prim, %zu with a depth that does not fit; centre: %s\n", seen, wrong,
+                    primAt(0.5, 0.5).GetText());
+        if (seen == 0 || wrong != 0) {
+            failed = 1;
+        }
 
         std::ifstream expect(std::string(argv[1]) + ".expect");
         std::string line;
@@ -205,6 +238,19 @@ int main(int argc, char **argv)
         while (std::getline(expect, line)) {
             std::istringstream in(line);
             double u, v, want[3], tolerance;
+            // "prim u v /path": the prim that must be under that point ("-" for none).
+            if (line.rfind("prim ", 0) == 0) {
+                std::string word, path;
+                if (in >> word >> u >> v >> path) {
+                    ++checked;
+                    const SdfPath got = primAt(u, v);
+                    if (got != (path == "-" ? SdfPath() : SdfPath(path))) {
+                        std::fprintf(stderr, "prim at (%.2f, %.2f): wanted %s, got %s\n", u, v, path.c_str(), got.GetText());
+                        failed = 1;
+                    }
+                }
+                continue;
+            }
             if (line.empty() || line[0] == '#' || !(in >> u >> v >> want[0] >> want[1] >> want[2] >> tolerance)) {
                 continue;
             }

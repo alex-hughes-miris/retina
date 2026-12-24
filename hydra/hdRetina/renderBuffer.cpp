@@ -20,7 +20,7 @@ bool HdRetinaRenderBuffer::Allocate(GfVec3i const &dimensions, HdFormat format, 
         return false;
     }
     const HdFormat component = HdGetComponentFormat(format);
-    if (component != HdFormatFloat32 && component != HdFormatUNorm8 && component != HdFormatFloat16) {
+    if (component != HdFormatFloat32 && component != HdFormatUNorm8 && component != HdFormatFloat16 && format != HdFormatInt32) {
         TF_WARN("hdRetina: render buffer format %d is not supported", int(format));
         return false;
     }
@@ -79,7 +79,7 @@ uint16_t ToHalf(float f)
 
 void HdRetinaRenderBuffer::Write(const float *topDown, unsigned int width, unsigned int height, int channels, float scale)
 {
-    if (width != _width || height != _height || _data.empty()) {
+    if (width != _width || height != _height || _data.empty() || _format == HdFormatInt32) {
         return;
     }
     const HdFormat component = HdGetComponentFormat(_format);
@@ -101,6 +101,16 @@ void HdRetinaRenderBuffer::Write(const float *topDown, unsigned int width, unsig
                 }
             }
         }
+    }
+}
+
+void HdRetinaRenderBuffer::WriteInt(const int32_t *topDown, unsigned int width, unsigned int height)
+{
+    if (width != _width || height != _height || _data.empty() || _format != HdFormatInt32) {
+        return;
+    }
+    for (unsigned int y = 0; y < height; ++y) {
+        std::memcpy(_data.data() + size_t(y) * width * 4, topDown + size_t(height - 1 - y) * width, size_t(width) * 4);
     }
 }
 

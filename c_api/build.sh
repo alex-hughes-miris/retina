@@ -7,7 +7,7 @@ sal="$raiz/salida/c_api"
 cc=${CC:-${BLOOD_CC:-clang}}
 mkdir -p "$sal/shaders"
 cd "$raiz"
-for s in trazador piel revelado movimiento estabiliza; do
+for s in trazador piel revelado movimiento estabiliza primero; do
     glslang --quiet -V -g0 --target-env vulkan1.3 -Ishaders -o "$sal/shaders/$s.spv" "shaders/$s.comp"
 done
 glslang --quiet -V -g0 --target-env vulkan1.3 -Ishaders -S rgen -DRAYOS -o "$sal/shaders/trazador_rayos.spv" shaders/trazador.comp

@@ -10,6 +10,8 @@ pub struct Shaders {
     revelado: Vec<u8>
     movimiento: Vec<u8>
     estabiliza: Vec<u8>
+    /// Solo hace falta para Render.primero.
+    primero: Vec<u8> = []
 }
 
 pub fn Shaders.lee(carpeta: str) -> Shaders needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -23,6 +25,7 @@ pub fn Shaders.lee(carpeta: str) -> Shaders needs { std.sys.Fs } fails { std.sys
         revelado: std.sys.Fs.read("$carpeta/revelado.spv")?
         movimiento: std.sys.Fs.read("$carpeta/movimiento.spv")?
         estabiliza: std.sys.Fs.read("$carpeta/estabiliza.spv")?
+        primero: std.sys.Fs.read("$carpeta/primero.spv") ?? []
     }
 }
 

@@ -67,6 +67,27 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
 
 pub enum Plano { Luz, Albedo, Normal }
 
+/// Lo primero que ve cada píxel por su centro en el último instante trazado: tres números por píxel, que son la distancia
+/// a la cámara sobre el eje al que mira (en bits de f32; negativa si no ve nada), el objeto y el triángulo.
+pub fn Render.primero(mut r: Render) -> Vec<u32>
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
+    if r.primeros.len() == 0 { fail motor.gpu.Error { donde: "falta primero.spv junto a los demás shaders", codigo: 0 } }
+    let n = r.a.ancho.to_u64() * r.a.alto.to_u64() * 12
+    let b = r.g.bufer(n, .Lectura)?
+    let d: Vec<u32> = []
+    par(mut d, r.escena.dir)
+    par(mut d, b.dir)
+    r.g.empieza()?
+    r.g.despacha(r.primeros[0], d, (r.a.ancho + 7) / 8, (r.a.alto + 7) / 8)
+    r.g.barrera()
+    r.g.lanza()?
+    let _ = r.g.espera()?
+    let v: Vec<u32> = Vec.filled(n / 4, 0)
+    let _ = motor.nativo.Win.trae_u32(mut v, b.mapa, n)
+    r.g.suelta(b)
+    v
+}
+
 /// Un plano entero tal como se trazó: tres números por píxel, en luz lineal.
 pub fn Render.plano(mut r: Render, plano: Plano) -> Vec<f32>
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {

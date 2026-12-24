@@ -211,7 +211,12 @@ HdAovDescriptor HdRetinaRenderDelegate::GetDefaultAovDescriptor(TfToken const &n
     if (name == HdAovTokens->normal) {
         return HdAovDescriptor(HdFormatFloat32Vec3, false, VtValue(GfVec3f(0.0f)));
     }
-    // Depth and ids need engine work: the tracer does not write them yet.
+    if (name == HdAovTokens->depth) {
+        return HdAovDescriptor(HdFormatFloat32, false, VtValue(1.0f));
+    }
+    if (name == HdAovTokens->primId || name == HdAovTokens->instanceId || name == HdAovTokens->elementId) {
+        return HdAovDescriptor(HdFormatInt32, false, VtValue(-1));
+    }
     return HdAovDescriptor();
 }
 

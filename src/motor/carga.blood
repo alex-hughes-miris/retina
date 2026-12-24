@@ -192,7 +192,9 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     if a.limpiar { limpiador = .Some(motor.limpia.Limpiador.abre(mut g, planos, a.ancho, a.alto)?) }
     let imagen: Vec<u8> = Vec.filled(sale * 4, 0)
     let estable = prepara_estable(mut g, a, spv, opciones, mallas, objetos, e, n_huesos.to_u64(), n_pesos.to_u64())?
-    let render = Render { g, a, trazador, piel, revelador, mallas, imagenes, banco, objetos, escena_acel, r, subida, subida2, escena, panorama, taller, planos, brillo, salida, limpiador, estable, spv: move programas, crudos: [], imagen }
+    let primeros: Vec<motor.gpu.Tuberia> = []
+    if spv.primero.len() > 0 { primeros.push(g.tuberia(spv.primero)?) }
+    let render = Render { g, a, trazador, piel, revelador, primeros, mallas, imagenes, banco, objetos, escena_acel, r, subida, subida2, escena, panorama, taller, planos, brillo, salida, limpiador, estable, spv: move programas, crudos: [], imagen }
     if a.archivar {
         render.claves = .Some(claves_de(e, render.spv, opciones))
         let cuantos = 2 * render.estable.radio.to_u32() + 1

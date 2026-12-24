@@ -4,3 +4,7 @@
 0.20 0.80 0.73 0.75 0.78 0.08   floor in the sun
 0.80 0.65 0.47 0.51 0.56 0.08   floor in the gold cube's shadow
 0.50 0.05 0.64 0.70 0.80 0.08   dome light seen directly
+prim 0.47 0.42 /World/RedCube
+prim 0.24 0.42 /World/BlueTetra
+prim 0.20 0.80 /World/Floor
+prim 0.50 0.05 -

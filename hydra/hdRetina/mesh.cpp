@@ -100,6 +100,7 @@ void HdRetinaMesh::_Rebuild(HdSceneDelegate *sceneDelegate)
     uvs.clear();
     indices.clear();
     triangleMaterials.clear();
+    triangleFaces.clear();
 
     const VtValue pointsValue = sceneDelegate->Get(id, HdTokens->points);
     if (!pointsValue.IsHolding<VtVec3fArray>()) {
@@ -197,6 +198,13 @@ void HdRetinaMesh::_Rebuild(HdSceneDelegate *sceneDelegate)
         }
         for (GfVec3i const &t : triangles) {
             indices.insert(indices.end(), {uint32_t(t[0]), uint32_t(flip ? t[2] : t[1]), uint32_t(flip ? t[1] : t[2])});
+        }
+    }
+
+    if (primitiveParams.size() == nt) {
+        triangleFaces.resize(nt);
+        for (size_t t = 0; t < nt; ++t) {
+            triangleFaces[t] = HdMeshUtil::DecodeFaceIndexFromCoarseFaceParam(primitiveParams[t]);
         }
     }
 

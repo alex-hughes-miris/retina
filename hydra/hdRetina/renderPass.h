@@ -12,6 +12,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 class HdRetinaRenderDelegate;
 class HdRetinaRenderParam;
+class HdRetinaRenderBuffer;
 
 /// Owns the engine. Each Execute traces one more pass and averages it into the colour buffer,
 /// so the picture refines until the configured number of passes is reached.
@@ -31,6 +32,8 @@ private:
     bool _Build(unsigned int width, unsigned int height);
     void _Close();
     bool _Check(int32_t code, const char *what);
+    void _WriteFirstHit(HdRetinaRenderBuffer *depth, HdRetinaRenderBuffer *primId, HdRetinaRenderBuffer *instanceId,
+                        HdRetinaRenderBuffer *elementId);
 
     HdRetinaRenderDelegate *_delegate;
     HdRetinaRenderParam *_param;
@@ -53,6 +56,11 @@ private:
     std::vector<float> _normal;
     /// Stage space to the engine's metres with +Y up.
     GfMatrix4d _toEngine{1.0};
+    double _metres = 1.0;
+    /// Hydra's prim id and the triangle-to-face table of each engine object, in the engine's order.
+    std::vector<int32_t> _objectPrimIds;
+    std::vector<const std::vector<int> *> _objectFaces;
+    bool _firstHitRead = false;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

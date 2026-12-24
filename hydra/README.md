@@ -5,7 +5,7 @@ A C++ plugin that lets Hydra render USD stages with Retina, on top of the engine
 
 Status: early. So far it has only been driven by the test program in this folder (`render_usd`), on
 Mesa's CPU Vulkan driver. usdview, usdrecord and `UsdImagingGL.Engine` have not been tried: they go
-through Hydra's task controller, which may ask for AOVs this delegate does not have yet (depth, ids).
+through Hydra's task controller, which this delegate has not met yet.
 
 ## Build (Linux)
 
@@ -42,7 +42,8 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
   one colour. With no lights the engine's
   gradient sky lights the stage.
 - Perspective cameras, including roll.
-- AOVs: `color` (linear float). `normal` is written but has no test yet. The picture refines pass by pass
+- AOVs: `color` (linear float), `depth`, `primId`, `elementId` (the face) and `instanceId`. `normal` is written
+  but has no test yet. The picture refines pass by pass
   until `retina:passes`.
 - Z-up stages and stages not in metres, through the render settings below.
 
@@ -63,7 +64,7 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 - Any scene change rebuilds the whole engine scene, and the engine cannot release GPU memory yet, so an
   interactive session leaks. Only the camera changes cheaply.
 - Instancers, curves, points, volumes, subdivision surfaces.
-- Depth and id AOVs (no picking in usdview), alpha.
+- Alpha. Depth and ids treat cut-out materials as solid.
 - Rect, sphere, disk and cylinder lights; dome light textures; more than one distant light.
 - Textures other than diffuseColor; texture transforms and wrap modes; MaterialX.
 - Depth of field, orthographic cameras, motion blur.

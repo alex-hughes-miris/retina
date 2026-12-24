@@ -79,6 +79,8 @@ pub struct Render {
     spv: Shaders
     piel: motor.gpu.Tuberia
     revelador: motor.gpu.Tuberia
+    /// Vacío si no se dio primero.spv.
+    primeros: Vec<motor.gpu.Tuberia> = []
     mallas: Vec<MallaGpu>
     imagenes: Vec<ImagenGpu>
     banco: motor.gpu.BancoFoto

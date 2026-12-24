@@ -31,6 +31,8 @@ public:
     /// Fills the buffer from `channels` floats per pixel whose first row is the top of the image,
     /// scaled by `scale`. A fourth component, where the format has one, is set to 1.
     void Write(const float *topDown, unsigned int width, unsigned int height, int channels, float scale);
+    /// The same for a buffer of one 32-bit integer per pixel.
+    void WriteInt(const int32_t *topDown, unsigned int width, unsigned int height);
 
 private:
     void _Deallocate() override;

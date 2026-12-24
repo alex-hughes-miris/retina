@@ -1,0 +1,24 @@
+#version 460
+// Lo primero que ve cada píxel por su centro: a qué distancia de la cámara, medida sobre el eje al que mira,
+// qué objeto es y cuál de sus triángulos. Sirve a quien necesita profundidad o saber qué hay bajo el ratón
+// (un visor de Hydra, por ejemplo); el trazador no lo usa. Los materiales recortados cuentan como macizos.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "comun.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+struct Primero { float lejos; uint objeto; uint triangulo; };
+layout(buffer_reference, scalar) buffer Primeros { Primero d[]; };
+layout(push_constant, scalar) uniform P { uint64_t toma, sale; } pc;
+
+void main() {
+  Toma t = Toma(pc.toma); uvec2 px = gl_GlobalInvocationID.xy; if (any(greaterThanEqual(px, t.res))) return;
+  vec2 s = (2. * (vec2(px) + .5) / vec2(t.res) - 1.) * vec2(float(t.res.x) / float(t.res.y), -1.) * t.tan_fov;
+  vec3 d = t.cam_x * s.x + t.cam_y * s.y + t.cam_z; float largo = length(d);
+  rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(t.acel), gl_RayFlagsOpaqueEXT, 0xFFu, t.cam, 0., d / largo, 1e6); while (rayQueryProceedEXT(q)) {}
+  Primero p = Primero(-1., 0xFFFFFFFFu, 0xFFFFFFFFu);
+  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+    // los ejes de la cámara son perpendiculares y de largo uno: lo que avanza sobre el eje es el recorrido entre el largo de d
+    p = Primero(rayQueryGetIntersectionTEXT(q, true) / largo, uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)));
+  }
+  Primeros(pc.sale).d[px.y * t.res.x + px.x] = p;
+}

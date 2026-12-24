@@ -94,6 +94,15 @@ int main(int argc, char **argv) {
     float *light = malloc(n * 3 * sizeof(float));
     check(retina_read_rgba8(engine, rgba, n * 4), "read_rgba8");
     check(retina_read_plane(engine, RETINA_PLANE_LIGHT, light, n * 3), "read_plane");
+    float *depth = malloc(n * sizeof(float));
+    uint32_t *object = malloc(n * sizeof(uint32_t)), *triangle = malloc(n * sizeof(uint32_t));
+    check(retina_read_first_hit(engine, depth, n, object, n, triangle, n), "read_first_hit");
+    // The middle of the picture looks at the red cube (the second object), about 4.5 m away; a top corner, at the sky.
+    size_t mid = (size_t)(h / 2) * w + w / 2;
+    if (object[mid] != 1 || depth[mid] < 3.5f || depth[mid] > 5.5f || object[0] != 0xFFFFFFFFu || depth[0] >= 0) {
+        fprintf(stderr, "first hit is off: centre object %u at %.2f m, corner object %u at %.2f m\n", object[mid], depth[mid], object[0], depth[0]);
+        return 1;
+    }
     FILE *f = fopen(argv[2], "wb");
     if (!f) { perror(argv[2]); return 1; }
     fprintf(f, "P6\n%u %u\n255\n", w, h);
