@@ -131,6 +131,9 @@ int main(int argc, char **argv)
     HdRenderSettingsMap settings;
     settings[TfToken("retina:upAxis")] = VtValue(std::string(UsdGeomGetStageUpAxis(stage) == UsdGeomTokens->z ? "Z" : "Y"));
     settings[TfToken("retina:metersPerUnit")] = VtValue(UsdGeomGetStageMetersPerUnit(stage));
+    if (const char *pole = std::getenv("HDRETINA_TEST_DOME_POLE")) {
+        settings[TfToken("retina:domePole")] = VtValue(std::string(pole));
+    }
     if (const char *passes = std::getenv("HDRETINA_TEST_PASSES")) {
         settings[TfToken("retina:passes")] = VtValue(std::atoi(passes));
     }

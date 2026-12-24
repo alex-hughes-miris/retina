@@ -4,6 +4,7 @@
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/imaging/hd/sceneDelegate.h"
 #include "pxr/imaging/hd/tokens.h"
+#include "pxr/usd/sdf/assetPath.h"
 
 #include <cmath>
 
@@ -24,6 +25,7 @@ void HdRetinaLight::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *renderPa
     if (*dirtyBits & HdLight::DirtyTransform) {
         // A USD light shines along its −Z axis, so the light itself lies towards +Z.
         const GfMatrix4d m = sceneDelegate->GetTransform(id);
+        transform = m;
         GfVec3d z = m.TransformDir(GfVec3d(0.0, 0.0, 1.0));
         if (z.Normalize() > 0.0) {
             towards = GfVec3f(z);
@@ -41,6 +43,14 @@ void HdRetinaLight::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *renderPa
             // UsdLux gives the brightness of the disc (hence the default of 50000); the engine wants
             // what reaches a surface facing it: brightness times the solid angle of the disc.
             light *= float(2.0 * M_PI * (1.0 - std::cos(double(radius) * M_PI / 180.0)));
+        }
+        texture.clear();
+        if (type == HdPrimTypeTokens->domeLight) {
+            const VtValue file = sceneDelegate->GetLightParamValue(id, HdLightTokens->textureFile);
+            if (file.IsHolding<SdfAssetPath>()) {
+                SdfAssetPath const &path = file.UncheckedGet<SdfAssetPath>();
+                texture = path.GetResolvedPath().empty() ? path.GetAssetPath() : path.GetResolvedPath();
+            }
         }
         visible = sceneDelegate->GetVisible(id);
     }

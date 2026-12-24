@@ -5,7 +5,7 @@
 // A host makes an engine, fills its scene, opens the GPU once, then renders and reads pixels:
 //
 //   retina_new -> retina_add_image / retina_add_material / retina_add_mesh / retina_add_object
-//              -> retina_set_camera / retina_set_sky / retina_set_sun / retina_configure
+//              -> retina_set_camera / retina_set_sky / retina_set_panorama / retina_set_sun / retina_configure
 //              -> retina_open -> (retina_set_* , retina_render, retina_read_*)* -> retina_free
 //
 // Every call returns RETINA_OK (1) or a negative code; 0 means a trap crossed the boundary
@@ -257,6 +257,19 @@ pub fn c_set_sky(h: u64, cenit: [f32], horizonte: [f32], suelo: [f32]) -> i32 {
         m.e.cielo.cenit = v3_en(cenit, 0)
         m.e.cielo.horizonte = v3_en(horizonte, 0)
         m.e.cielo.suelo = v3_en(suelo, 0)
+        C_OK
+    })
+}
+
+/// Spherical photo of the sky, in place of the gradient: `ancho` x `alto` pixels in RGB9E5 (shared exponent in the top
+/// five bits, value = mantissa * 2^(exponent - 24)), first row at the zenith, the middle column towards -Z and +X to
+/// its right. An empty one brings the gradient back. Like the meshes, it is fixed once the engine is open.
+@export("retina_set_panorama")
+pub fn c_set_panorama(h: u64, ancho: u32, alto: u32, pixeles: [u32]) -> i32 {
+    con(h, { mut m =>
+        if m.r.len() != 0 { return C_BAD_STATE }
+        if pixeles.len() != ancho.to_u64() * alto.to_u64() { return C_BAD_ARGUMENT }
+        m.e.panorama = Panorama { ancho, alto, pixeles: pixeles.to_vec() }
         C_OK
     })
 }

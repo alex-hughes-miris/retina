@@ -40,6 +40,7 @@ void HdRetinaRenderDelegate::_Initialize()
         {"Stage up axis (Y or Z)", HdRetinaRenderSettingsTokens->upAxis, VtValue(std::string("Y"))},
         {"Stage metres per unit", HdRetinaRenderSettingsTokens->metersPerUnit, VtValue(1.0)},
         {"Longest side of a texture, in pixels", HdRetinaRenderSettingsTokens->maxTextureSize, VtValue(2048)},
+        {"Axis of a dome light's poles in its own space (Y or Z)", HdRetinaRenderSettingsTokens->domePole, VtValue(std::string("Y"))},
     };
     _PopulateDefaultSettings(_settingDescriptors);
 }

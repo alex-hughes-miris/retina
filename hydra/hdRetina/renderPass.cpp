@@ -211,6 +211,82 @@ Loaded LoadImage(std::string const &path)
     return out;
 }
 
+/// A picture of light: linear RGB floats, first row on top. Empty when the file cannot be read.
+struct Light {
+    int width = 0, height = 0;
+    std::vector<float> rgb;
+};
+
+Light LoadLight(std::string const &path)
+{
+    Light out;
+    HioImageSharedPtr image = HioImage::OpenForReading(path);
+    if (!image) {
+        return out;
+    }
+    HioImage::StorageSpec spec;
+    spec.width = image->GetWidth();
+    spec.height = image->GetHeight();
+    spec.depth = 1;
+    spec.format = image->GetFormat();
+    spec.flipped = false;
+    const int channels = int(HioGetComponentCount(spec.format));
+    const HioType type = HioGetHioType(spec.format);
+    const size_t bytes = HioGetDataSizeOfType(type);
+    if (spec.width <= 0 || spec.height <= 0 || channels < 1 || channels > 4
+        || (type != HioTypeUnsignedByte && type != HioTypeUnsignedShort && type != HioTypeHalfFloat && type != HioTypeFloat)) {
+        return out;
+    }
+    const size_t count = size_t(spec.width) * spec.height;
+    std::vector<uint8_t> file(count * channels * bytes);
+    spec.data = file.data();
+    if (!image->Read(spec)) {
+        return out;
+    }
+    out.rgb.resize(count * 3);
+    for (size_t i = 0; i < count; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            const uint8_t *at = &file[(i * channels + (channels >= 3 ? c : 0)) * bytes];
+            float v = 0.0f;
+            if (type == HioTypeUnsignedByte) {
+                v = ToLinear(float(*at) / 255.0f);
+            } else if (type == HioTypeUnsignedShort) {
+                uint16_t n;
+                std::memcpy(&n, at, 2);
+                v = ToLinear(float(n) / 65535.0f);
+            } else if (type == HioTypeHalfFloat) {
+                GfHalf n;
+                std::memcpy(static_cast<void *>(&n), at, 2);
+                v = float(n);
+            } else {
+                std::memcpy(&v, at, 4);
+            }
+            out.rgb[i * 3 + c] = std::isfinite(v) ? std::max(v, 0.0f) : 0.0f;
+        }
+    }
+    out.width = spec.width;
+    out.height = spec.height;
+    return out;
+}
+
+/// Three positive numbers in the engine's sky format: nine bits each and a shared exponent.
+uint32_t Rgb9e5(float r, float g, float b)
+{
+    const float top = std::min(std::max(r, std::max(g, b)), 65000.0f);
+    if (!(top > 0.0f)) {
+        return 0;
+    }
+    // value = mantissa * 2^(e - 24), mantissa below 512.
+    int e = std::clamp(int(std::floor(std::log2(top))) + 1 + 15, 0, 31);
+    float scale = std::ldexp(1.0f, e - 24);
+    if (std::lround(top / scale) >= 512 && e < 31) {
+        ++e;
+        scale *= 2.0f;
+    }
+    auto part = [&](float v) { return uint32_t(std::clamp(std::lround(std::min(v, 65000.0f) / scale), 0l, 511l)); };
+    return part(r) | (part(g) << 9) | (part(b) << 18) | (uint32_t(e) << 27);
+}
+
 /// Image files read once per build, and the pictures made from them for the engine.
 struct ImageShelf {
     int limit = 4096;
@@ -535,6 +611,67 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
             sun = light;
         } else {
             TF_WARN("hdRetina: only one distant light is drawn; %s is ignored", light->GetId().GetText());
+        }
+    }
+    // A dome with a picture: the engine wants it as it sees the sky, so every pixel of the engine's panorama
+    // looks up the dome's own latitude and longitude. Flat domes add their colour to it.
+    const HdRetinaLight *pictured = nullptr;
+    for (HdRetinaLight *light : _param->lights) {
+        if (light->visible && light->type == HdPrimTypeTokens->domeLight && !light->texture.empty()) {
+            if (pictured) {
+                TF_WARN("hdRetina: only one dome light picture is drawn; %s is ignored", light->GetId().GetText());
+            } else {
+                pictured = light;
+            }
+        }
+    }
+    if (pictured) {
+        const Light source = LoadLight(pictured->texture);
+        if (source.rgb.empty()) {
+            TF_WARN("hdRetina: cannot read the dome light picture %s; the dome is drawn in one colour", pictured->texture.c_str());
+        } else {
+            const int w = std::clamp(source.width, 64, 2048), h = w / 2;
+            const GfMatrix4d toDome = (pictured->transform * _toEngine).GetInverse();
+            std::vector<uint32_t> sky(size_t(w) * h);
+            const std::string pole = _delegate->GetRenderSetting<std::string>(HdRetinaRenderSettingsTokens->domePole, "Y");
+            const bool poleZ = pole == "Z" || pole == "z";
+            // With the poles on Z (Blender, Omniverse and hdCycles) the picture also starts a quarter turn on:
+            // found by matching hdCycles on a rotated dome.
+            const double turn = poleZ ? 0.25 : 0.0;
+            // Flat domes were summed with the pictured one's own colour: take that one back out.
+            const GfVec3f flat = dome - pictured->light;
+            for (int y = 0; y < h; ++y) {
+                const double polar = (y + 0.5) / h * M_PI;
+                for (int x = 0; x < w; ++x) {
+                    const double around = ((x + 0.5) / w - 0.5) * 2.0 * M_PI;
+                    const GfVec3d engine(std::sin(polar) * std::sin(around), std::cos(polar), -std::sin(polar) * std::cos(around));
+                    GfVec3d d = toDome.TransformDir(engine).GetNormalized();
+                    if (poleZ) {
+                        d = GfVec3d(d[0], d[2], -d[1]);
+                    }
+                    // UsdLux: latitude from +Y; longitude 0.5 towards +Z and 0.25 towards +X.
+                    double u = (std::atan2(d[2], d[0]) + 0.5 * M_PI) / (2.0 * M_PI) + turn;
+                    u -= std::floor(u);
+                    const double v = std::acos(std::clamp(d[1], -1.0, 1.0)) / M_PI;
+                    // Two by two average of the nearest texels: enough for a picture about the size of its source.
+                    const double fx = u * source.width - 0.5, fy = v * source.height - 0.5;
+                    const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+                    const double ax = fx - x0, ay = fy - y0;
+                    GfVec3f c(0.0f);
+                    for (int k = 0; k < 4; ++k) {
+                        const int sx = ((x0 + (k & 1)) % source.width + source.width) % source.width;
+                        const int sy = std::clamp(y0 + (k >> 1), 0, source.height - 1);
+                        const float weight = float(((k & 1) ? ax : 1.0 - ax) * ((k >> 1) ? ay : 1.0 - ay));
+                        const float *texel = &source.rgb[(size_t(sy) * source.width + sx) * 3];
+                        c += GfVec3f(texel[0], texel[1], texel[2]) * weight;
+                    }
+                    c = GfCompMult(c, pictured->light) + flat;
+                    sky[size_t(y) * w + x] = Rgb9e5(c[0], c[1], c[2]);
+                }
+            }
+            if (!_Check(retina_set_panorama(_engine, uint32_t(w), uint32_t(h), sky.data(), sky.size()), "retina_set_panorama")) {
+                return false;
+            }
         }
     }
     if (anyLight) {

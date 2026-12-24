@@ -2,8 +2,11 @@
 #define HDRETINA_LIGHT_H
 
 #include "pxr/pxr.h"
+#include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/gf/vec3f.h"
 #include "pxr/imaging/hd/light.h"
+
+#include <string>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -24,6 +27,9 @@ public:
     /// Apparent radius of a distant light in degrees.
     float radius = 0.265f;
     bool visible = true;
+    /// A dome light's picture of the sky (latitude and longitude), or empty; and how the dome sits in the stage.
+    std::string texture;
+    GfMatrix4d transform{1.0};
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

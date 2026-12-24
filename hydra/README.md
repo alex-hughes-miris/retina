@@ -41,7 +41,8 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
   UsdUVTexture files (channel, scale, bias, sourceColorSpace; 8-bit, 16-bit and float files), opacityThreshold,
   ior, clearcoat. Meshes without a material use `displayColor`.
 - One distant light (the engine's sun; intensity, exposure, angle and normalize) and dome lights as a sky of
-  one colour. With no lights the engine's
+  one colour or with a latitude-longitude picture (resampled to at most 2048 x 1024; not importance sampled,
+  so a picture with a small bright sun is noisy). With no lights the engine's
   gradient sky lights the stage.
 - Perspective cameras, including roll.
 - AOVs: `color` (linear float), `depth`, `primId`, `elementId` (the face) and `instanceId`. `normal` is written
@@ -58,6 +59,7 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 | `retina:bounces` | 6 | |
 | `retina:upAxis` | `Y` | Set to `Z` for Z-up stages: Hydra does not tell a delegate |
 | `retina:metersPerUnit` | 1.0 | The stage's value; the engine works in metres |
+| `retina:domePole` | `Y` | Axis of a dome light's poles in its own space. UsdLux says Y; `Z` matches hdCycles, Blender and Omniverse |
 | `retina:maxTextureSize` | 2048 | Larger pictures are halved until they fit (the engine's own limit is 4096) |
 
 `HDRETINA_SHADER_DIR` overrides where the compiled shaders are read from.
@@ -68,7 +70,7 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
   interactive session leaks. Only the camera changes cheaply.
 - Instancers, curves, points, volumes, subdivision surfaces.
 - Alpha. Depth and ids treat cut-out materials as solid.
-- Rect, sphere, disk and cylinder lights; dome light textures; more than one distant light.
+- Rect, sphere, disk and cylinder lights; more than one distant light or one dome light picture.
 - Textures on ior, clearcoat, occlusion or specularColor; the specular workflow; UsdTransform2d and wrap modes
   other than repeat; MaterialX.
 - Depth of field, orthographic cameras, motion blur.
