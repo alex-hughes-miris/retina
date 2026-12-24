@@ -122,6 +122,30 @@ pub fn c_error(h: u64, mut texto: [u8]) -> u64 {
     }) ?? 0
 }
 
+/// Which tracer retina_open builds: 0 the best the GPU offers, 1 a compute shader with ray queries, 2 the ray tracing
+/// pipeline, 3 that pipeline with shader execution reordering. Asking for one the GPU lacks makes retina_open fail.
+@export("retina_set_tracer")
+pub fn c_set_tracer(h: u64, cual: u32) -> i32 {
+    con(h, { mut m =>
+        if m.r.len() != 0 { return C_BAD_STATE }
+        let camino: motor.gpu.Camino = if cual == 0 { .Automatico } else if cual == 1 { .Calculo } else if cual == 2 { .Rayos } else if cual == 3 { .Ser } else { return C_BAD_ARGUMENT }
+        m.a = Ajustes { camino, ..m.a }
+        C_OK
+    })
+}
+
+/// After retina_open: copies the name of the GPU and of the tracer in use ("<gpu>, <tracer>") into `texto` and returns
+/// its full length in bytes. Before it, nothing.
+@export("retina_device")
+pub fn c_device(h: u64, mut texto: [u8]) -> u64 {
+    std.hot.try_with_box_mut<Motor, u64>(h, { mut m =>
+        if m.r.len() == 0 { return 0 }
+        let b = std.bytes.of_str("${m.r[0].g.nombre}, ${m.r[0].g.camino.nombre()}")
+        for i in 0..std.num.min(b.len(), texto.len()) { texto[i] = b[i] }
+        b.len()
+    }) ?? 0
+}
+
 /// The Vulkan result of the last RETINA_GPU failure, 0 if Vulkan gave none.
 @export("retina_gpu_code")
 pub fn c_gpu_code(h: u64) -> i32 {

@@ -740,12 +740,25 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     if (!_Check(retina_configure(_engine, width, height, 1, uint32_t(samples), uint32_t(bounces), 0), "retina_configure")) {
         return false;
     }
+    const std::string tracer = _delegate->GetRenderSetting<std::string>(HdRetinaRenderSettingsTokens->tracer, "auto");
+    const uint32_t tracerCode = tracer == "compute" ? 1 : tracer == "rays" ? 2 : tracer == "ser" ? 3 : 0;
+    if (tracerCode == 0 && tracer != "auto") {
+        TF_WARN("hdRetina: retina:tracer is \"%s\"; expected auto, compute, rays or ser. Using auto.", tracer.c_str());
+    }
+    if (!_Check(retina_set_tracer(_engine, tracerCode), "retina_set_tracer")) {
+        return false;
+    }
     const std::string shaders = ShaderFolder();
     lap("lights and sky");
     if (!_Check(retina_open(_engine, reinterpret_cast<const uint8_t *>(shaders.data()), shaders.size()), "retina_open")) {
         return false;
     }
     lap("retina_open (GPU upload)");
+    if (timing) {
+        char device[300] = {0};
+        retina_device(_engine, reinterpret_cast<uint8_t *>(device), sizeof device - 1);
+        std::fprintf(stderr, "hdRetina: running on %s\n", device);
+    }
     _open = true;
     _width = width;
     _height = height;

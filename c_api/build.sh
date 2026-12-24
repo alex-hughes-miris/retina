@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds libretina.so, retina.h, the shaders and the C example into ./salida/c_api.
-# Needs blood 0.0.19, a C compiler and glslang on the PATH. Run from anywhere.
+# Needs blood 0.0.22, a C compiler and glslang on the PATH. Run from anywhere.
 set -eu
 raiz=$(cd "$(dirname "$0")/.." && pwd)
 sal="$raiz/salida/c_api"

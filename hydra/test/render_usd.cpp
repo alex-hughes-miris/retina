@@ -134,6 +134,9 @@ int main(int argc, char **argv)
     if (const char *pole = std::getenv("HDRETINA_TEST_DOME_POLE")) {
         settings[TfToken("retina:domePole")] = VtValue(std::string(pole));
     }
+    if (const char *tracer = std::getenv("HDRETINA_TEST_TRACER")) {
+        settings[TfToken("retina:tracer")] = VtValue(std::string(tracer));
+    }
     if (const char *passes = std::getenv("HDRETINA_TEST_PASSES")) {
         settings[TfToken("retina:passes")] = VtValue(std::atoi(passes));
     }

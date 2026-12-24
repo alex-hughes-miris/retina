@@ -7,9 +7,9 @@ Status: early. So far it has only been driven by the test program in this folder
 Mesa's CPU Vulkan driver. usdview, usdrecord and `UsdImagingGL.Engine` have not been tried: they go
 through Hydra's task controller, which this delegate has not met yet.
 
-## Build (Linux)
+## Build
 
-Needs Blood 0.0.19, a C compiler, `glslang`, CMake and an OpenUSD build with imaging (developed against 26.03).
+Needs Blood 0.0.22 (the first with the Windows fixes this uses), a C compiler, `glslang`, CMake and an OpenUSD build with imaging (developed against 26.03).
 
 ```sh
 ./c_api/build.sh                                   # libretina.so, retina.h, shaders -> salida/c_api
@@ -30,7 +30,22 @@ $WHERE/bin/render_usd hydra/test/assets/zup_cm.usda zup.ppm 480 270
 $WHERE/bin/render_usd hydra/test/assets/textured.usda textured.ppm 480 270
 ```
 
+On Windows, with the tools where [`entorno.ps1`](../entorno.ps1) looks for them (`.tools\blood`, `.tools\llvm`,
+`glslang.exe` in `.tools\vksdk\Bin`) and from a Visual Studio developer prompt:
+
+```bat
+powershell -File c_api\build.ps1                    &:: retina.dll, retina.lib, retina.h, shaders -> salida\c_api_win
+cmake -S hydra -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -Dpxr_DIR=%USD% -DCMAKE_PREFIX_PATH=%USD%
+cmake --build build
+cmake --install build --prefix %WHERE%
+set PXR_PLUGINPATH_NAME=%WHERE%\plugin\usd
+set PATH=%USD%\bin;%USD%\lib;%PATH%
+```
+
+It was built there with MSVC 14.44 against OpenUSD 26.03 and run on an RTX 4070.
+
 The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 or newer) runs it on the CPU.
+Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the build time goes.
 
 ## What works
 
@@ -60,6 +75,7 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 | `retina:upAxis` | `Y` | Set to `Z` for Z-up stages: Hydra does not tell a delegate |
 | `retina:metersPerUnit` | 1.0 | The stage's value; the engine works in metres |
 | `retina:domePole` | `Y` | Axis of a dome light's poles in its own space. UsdLux says Y; `Z` matches hdCycles, Blender and Omniverse |
+| `retina:tracer` | `auto` | `compute` (ray queries in a compute shader), `rays` (ray tracing pipeline), `ser` (the pipeline with shader execution reordering), or `auto` for the best the GPU offers |
 | `retina:maxTextureSize` | 2048 | Larger pictures are halved until they fit (the engine's own limit is 4096) |
 
 `HDRETINA_SHADER_DIR` overrides where the compiled shaders are read from.
@@ -79,4 +95,3 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
   a handful of assets: most agree within a few percent. Known differences: very rough metals come out 10 to 20 %
   brighter here, and Cycles' Omniverse light mode has no equivalent.
 - The `normal` AOV is in the engine's space (after the up-axis turn), not the stage's or the camera's.
-- Windows: untested. The C API builds on Linux only so far.

@@ -10,7 +10,7 @@
                     }
                 }
             },
-            "LibraryPath": "../hdRetina.so",
+            "LibraryPath": "../@HDRETINA_LIBRARY_FILE@",
             "Name": "hdRetina",
             "ResourcePath": "resources",
             "Root": "..",

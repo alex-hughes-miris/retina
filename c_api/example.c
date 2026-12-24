@@ -1,12 +1,19 @@
 // Smallest host of libretina: a cube on a floor under a sun and one emissive panel.
-// Usage: example <shader folder> <out.ppm> [width height samples]
+// Usage: example <shader folder> <out.ppm> [width height samples [tracer]]
 // It doubles as the smoke test of the C API: it exits non-zero on any failure.
 #include "retina.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static uint64_t engine;
+
+static double now(void) {
+    struct timespec t;
+    timespec_get(&t, TIME_UTC);
+    return (double)t.tv_sec + t.tv_nsec * 1e-9;
+}
 
 static void check(int32_t rc, const char *what) {
     if (rc == RETINA_OK) return;
@@ -66,7 +73,7 @@ static void place(uint64_t mesh, uint32_t mat, float x, float y, float z) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: %s <shader folder> <out.ppm> [width height samples]\n", argv[0]); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: %s <shader folder> <out.ppm> [width height samples [tracer]]\n", argv[0]); return 2; }
     uint32_t w = argc > 4 ? (uint32_t)atoi(argv[3]) : 320, h = argc > 4 ? (uint32_t)atoi(argv[4]) : 180;
     uint32_t samples = argc > 5 ? (uint32_t)atoi(argv[5]) : 16;
     blood_thread_enter();
@@ -86,8 +93,15 @@ int main(int argc, char **argv) {
     const float to_sun[3] = {.5f, .8f, .3f}, sunlight[3] = {3, 2.8f, 2.5f};
     check(retina_set_sun(engine, to_sun, 3, sunlight, 3, .5f), "set_sun");
     check(retina_configure(engine, w, h, 1, samples, 4, 0), "configure");
+    if (argc > 6) check(retina_set_tracer(engine, (uint32_t)atoi(argv[6])), "set_tracer");
+    double t0 = now();
     check(retina_open(engine, (const uint8_t *)argv[1], strlen(argv[1])), "open");
+    double t1 = now();
     check(retina_render(engine, 0), "render");
+    double t2 = now();
+    char device[300] = {0};
+    retina_device(engine, (uint8_t *)device, sizeof device - 1);
+    printf("%s: open %.3f s, render %.3f s\n", device, t1 - t0, t2 - t1);
 
     size_t n = (size_t)w * h;
     uint8_t *rgba = malloc(n * 4);
