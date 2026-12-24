@@ -15,13 +15,16 @@
 #include "pxr/base/plug/plugin.h"
 #include "pxr/base/plug/thisPlugin.h"
 #include "pxr/base/tf/getenv.h"
+#include "pxr/base/work/loops.h"
 #include "pxr/imaging/hd/renderPassState.h"
 #include "pxr/imaging/hd/tokens.h"
 #include "pxr/imaging/hio/image.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
@@ -393,6 +396,16 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     _objectPrimIds.clear();
     _objectFaces.clear();
 
+    // HDRETINA_TIMING=1 prints how long each part of the build takes.
+    const bool timing = !TfGetenv("HDRETINA_TIMING").empty();
+    auto clock = std::chrono::steady_clock::now();
+    auto lap = [&](const char *what) {
+        const auto now = std::chrono::steady_clock::now();
+        if (timing) {
+            std::fprintf(stderr, "hdRetina build: %-22s %.2f s\n", what, std::chrono::duration<double>(now - clock).count());
+        }
+        clock = now;
+    };
     // Materials first: meshes name them triangle by triangle.
     ImageShelf shelf;
     // The engine takes pictures up to 4096 on a side; the default keeps big texture sets within memory.
@@ -404,6 +417,36 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         shelf.made[key] = *id;
         return true;
     };
+    // Reading and shrinking the files is most of the wait on a textured stage: do them all at once.
+    {
+        std::vector<std::string> wanted;
+        for (auto const &entry : _param->materials) {
+            HdRetinaSurface const &s = entry.second->surface;
+            for (HdRetinaTexture const *t : {&s.diffuseTexture, &s.emissiveTexture, &s.roughnessTexture, &s.metallicTexture,
+                                             &s.opacityTexture, &s.normalTexture}) {
+                if (t->Wired()) {
+                    wanted.push_back(t->file);
+                }
+            }
+        }
+        std::sort(wanted.begin(), wanted.end());
+        wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+        std::vector<Loaded> read(wanted.size());
+        const int limit = shelf.limit;
+        WorkParallelForN(wanted.size(), [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                read[i] = LoadImage(wanted[i]);
+                Shrink(&read[i], limit);
+            }
+        }, 1);
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            if (read[i].Empty()) {
+                TF_WARN("hdRetina: cannot read the image %s", wanted[i].c_str());
+            }
+            shelf.files.emplace(wanted[i], std::move(read[i]));
+        }
+    }
+    lap("reading image files");
     std::map<SdfPath, uint32_t> materials;
     for (auto const &entry : _param->materials) {
         HdRetinaSurface const &s = entry.second->surface;
@@ -528,6 +571,7 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         }
         materials[entry.first] = id;
     }
+    lap("materials and images");
     // Meshes without a material take their display colour, or mid grey.
     std::map<std::array<int, 3>, uint32_t> fallbacks;
     auto fallback = [&](GfVec3f const &color, uint32_t *id) {
@@ -596,6 +640,7 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         return false;
     }
 
+    lap("meshes");
     // Lights. With none at all the engine's own gradient sky lights the scene.
     GfVec3f dome(0.0f);
     bool anyLight = false;
@@ -696,9 +741,11 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         return false;
     }
     const std::string shaders = ShaderFolder();
+    lap("lights and sky");
     if (!_Check(retina_open(_engine, reinterpret_cast<const uint8_t *>(shaders.data()), shaders.size()), "retina_open")) {
         return false;
     }
+    lap("retina_open (GPU upload)");
     _open = true;
     _width = width;
     _height = height;
