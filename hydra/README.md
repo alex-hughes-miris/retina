@@ -9,7 +9,7 @@ through Hydra's task controller, which this delegate has not met yet.
 
 ## Build
 
-Needs Blood 0.0.22 (the first with the Windows fixes this uses), a C compiler, `glslang`, CMake and an OpenUSD build with imaging (developed against 26.03).
+Needs Blood 0.0.22 (0.0.21, the other release with a Windows compiler, was not tried), a C compiler, `glslang`, CMake and an OpenUSD build with imaging (developed against 26.03).
 
 ```sh
 ./c_api/build.sh                                   # libretina.so, retina.h, shaders -> salida/c_api
@@ -63,7 +63,8 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
 - AOVs: `color` (linear float), `depth`, `primId`, `elementId` (the face) and `instanceId`. `normal` is written
   but has no test yet. The picture refines until `retina:passes`
   passes are traced. They are traced in growing batches (1, 1, 2, 4, 8...) because reading the picture back
-  from the GPU costs more than tracing a pass: 64 passes are read back 7 times.
+  from the GPU costs more than tracing a pass: 64 passes are read back 7 times. The last batch is half of
+  the whole render, so an interactive host waits that long for its final picture.
 - Z-up stages and stages not in metres, through the render settings below.
 
 ## Render settings
