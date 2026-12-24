@@ -34,10 +34,12 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 
 ## What works
 
-- Meshes: any polygons (triangulated), vertex or face-varying normals and `st`, smooth normals when there are none,
-  left-handed orientation, geometry subsets with their own material.
-- UsdPreviewSurface: diffuseColor (value or one texture), emissiveColor, roughness, metallic, opacity and
-  opacityThreshold, ior, clearcoat. Meshes without a material use `displayColor`.
+- Meshes: any polygons (triangulated), vertex or face-varying normals and texture coordinates, smooth normals
+  when there are none, left-handed orientation, geometry subsets with their own material, skinned meshes
+  (points that a computation produces). The coordinate set is the one the material's reader names (`st`, `st0`...).
+- UsdPreviewSurface: diffuseColor, emissiveColor, roughness, metallic, opacity and normal as values or as
+  UsdUVTexture files (channel, scale, bias, sourceColorSpace; 8-bit, 16-bit and float files), opacityThreshold,
+  ior, clearcoat. Meshes without a material use `displayColor`.
 - One distant light (the engine's sun; intensity, exposure, angle and normalize) and dome lights as a sky of
   one colour. With no lights the engine's
   gradient sky lights the stage.
@@ -56,6 +58,7 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 | `retina:bounces` | 6 | |
 | `retina:upAxis` | `Y` | Set to `Z` for Z-up stages: Hydra does not tell a delegate |
 | `retina:metersPerUnit` | 1.0 | The stage's value; the engine works in metres |
+| `retina:maxTextureSize` | 2048 | Larger pictures are halved until they fit (the engine's own limit is 4096) |
 
 `HDRETINA_SHADER_DIR` overrides where the compiled shaders are read from.
 
@@ -66,9 +69,12 @@ The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 o
 - Instancers, curves, points, volumes, subdivision surfaces.
 - Alpha. Depth and ids treat cut-out materials as solid.
 - Rect, sphere, disk and cylinder lights; dome light textures; more than one distant light.
-- Textures other than diffuseColor; texture transforms and wrap modes; MaterialX.
+- Textures on ior, clearcoat, occlusion or specularColor; the specular workflow; UsdTransform2d and wrap modes
+  other than repeat; MaterialX.
 - Depth of field, orthographic cameras, motion blur.
 - The denoiser (it needs OIDN with CUDA; the delegate keeps it off).
-- Light levels have not been compared against another renderer.
+- Light levels and materials were compared with Cycles (hdCycles, stock UsdLux units) on a chart of spheres and
+  a handful of assets: most agree within a few percent. Known differences: very rough metals come out 10 to 20 %
+  brighter here, and Cycles' Omniverse light mode has no equivalent.
 - The `normal` AOV is in the engine's space (after the up-axis turn), not the stage's or the camera's.
 - Windows: untested. The C API builds on Linux only so far.
