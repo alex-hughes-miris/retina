@@ -1,7 +1,9 @@
 #include "material.h"
 #include "scene.h"
 
+#include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/tf/staticTokens.h"
+#include "pxr/base/tf/stringUtils.h"
 #include "pxr/imaging/hd/sceneDelegate.h"
 #include "pxr/usd/sdf/assetPath.h"
 
@@ -21,6 +23,17 @@ TF_DEFINE_PRIVATE_TOKENS(
     (clearcoat)
     (clearcoatRoughness)
     (file)
+    (normal)
+    (scale)
+    (bias)
+    (sourceColorSpace)
+    (raw)
+    (st)
+    (UsdTransform2d)
+    (r)
+    (g)
+    (b)
+    (a)
 );
 
 HdRetinaMaterial::HdRetinaMaterial(SdfPath const &id) : HdMaterial(id)
@@ -55,7 +68,59 @@ void Read(HdMaterialNode2 const &node, TfToken const &name, GfVec3f *out)
     }
 }
 
+/// The texture wired to an input of the surface, if it is a UsdUVTexture with a file.
+HdRetinaTexture Wired(HdMaterialNetwork2 const &network, HdMaterialNode2 const &surface, TfToken const &input, SdfPath const &id)
+{
+    HdRetinaTexture out;
+    auto wired = surface.inputConnections.find(input);
+    if (wired == surface.inputConnections.end() || wired->second.empty()) {
+        return out;
+    }
+    HdMaterialConnection2 const &connection = wired->second.front();
+    auto texture = network.nodes.find(connection.upstreamNode);
+    if (texture == network.nodes.end() || texture->second.nodeTypeId != _tokens->UsdUVTexture) {
+        TF_WARN("hdRetina: %s.%s is wired to something other than a UsdUVTexture; its constant value is used", id.GetText(),
+                input.GetText());
+        return out;
+    }
+    HdMaterialNode2 const &node = texture->second;
+    auto file = node.parameters.find(_tokens->file);
+    if (file == node.parameters.end() || !file->second.IsHolding<SdfAssetPath>()) {
+        return out;
+    }
+    SdfAssetPath const &path = file->second.UncheckedGet<SdfAssetPath>();
+    out.file = path.GetResolvedPath().empty() ? path.GetAssetPath() : path.GetResolvedPath();
+    TfToken const &output = connection.upstreamOutputName;
+    out.channel = output == _tokens->r ? 0 : output == _tokens->g ? 1 : output == _tokens->b ? 2 : output == _tokens->a ? 3 : -1;
+    auto scale = node.parameters.find(_tokens->scale);
+    if (scale != node.parameters.end() && scale->second.IsHolding<GfVec4f>()) {
+        out.scale = scale->second.UncheckedGet<GfVec4f>();
+    }
+    auto bias = node.parameters.find(_tokens->bias);
+    if (bias != node.parameters.end() && bias->second.IsHolding<GfVec4f>()) {
+        out.bias = bias->second.UncheckedGet<GfVec4f>();
+    }
+    auto space = node.parameters.find(_tokens->sourceColorSpace);
+    if (space != node.parameters.end() && space->second.IsHolding<TfToken>()) {
+        out.raw = space->second.UncheckedGet<TfToken>() == _tokens->raw;
+    }
+    auto st = node.inputConnections.find(_tokens->st);
+    if (st != node.inputConnections.end() && !st->second.empty()) {
+        auto reader = network.nodes.find(st->second.front().upstreamNode);
+        if (reader != network.nodes.end() && reader->second.nodeTypeId == _tokens->UsdTransform2d) {
+            TF_WARN("hdRetina: %s moves its texture coordinates with a UsdTransform2d, which is not applied", id.GetText());
+        }
+    }
+    return out;
+}
+
 } // namespace
+
+std::string HdRetinaTexture::Key() const
+{
+    return TfStringPrintf("%s|%d|%g,%g,%g,%g|%g,%g,%g,%g|%d", file.c_str(), channel, scale[0], scale[1], scale[2], scale[3], bias[0],
+                          bias[1], bias[2], bias[3], int(raw));
+}
 
 void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *renderParam, HdDirtyBits *dirtyBits)
 {
@@ -77,19 +142,12 @@ void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *rende
                 Read(s, _tokens->ior, &surface.ior);
                 Read(s, _tokens->clearcoat, &surface.clearcoat);
                 Read(s, _tokens->clearcoatRoughness, &surface.clearcoatRoughness);
-                auto wired = s.inputConnections.find(_tokens->diffuseColor);
-                if (wired != s.inputConnections.end() && !wired->second.empty()) {
-                    auto texture = network.nodes.find(wired->second.front().upstreamNode);
-                    if (texture != network.nodes.end() && texture->second.nodeTypeId == _tokens->UsdUVTexture) {
-                        auto file = texture->second.parameters.find(_tokens->file);
-                        if (file != texture->second.parameters.end() && file->second.IsHolding<SdfAssetPath>()) {
-                            SdfAssetPath const &path = file->second.UncheckedGet<SdfAssetPath>();
-                            surface.diffuseTexture = path.GetResolvedPath().empty() ? path.GetAssetPath() : path.GetResolvedPath();
-                            // The image carries the colour; the engine multiplies it by the base.
-                            surface.diffuseColor = GfVec3f(1.0f);
-                        }
-                    }
-                }
+                surface.diffuseTexture = Wired(network, s, _tokens->diffuseColor, GetId());
+                surface.emissiveTexture = Wired(network, s, _tokens->emissiveColor, GetId());
+                surface.roughnessTexture = Wired(network, s, _tokens->roughness, GetId());
+                surface.metallicTexture = Wired(network, s, _tokens->metallic, GetId());
+                surface.opacityTexture = Wired(network, s, _tokens->opacity, GetId());
+                surface.normalTexture = Wired(network, s, _tokens->normal, GetId());
             } else if (node != network.nodes.end()) {
                 TF_WARN("hdRetina: %s uses %s; only UsdPreviewSurface is understood", GetId().GetText(),
                         node->second.nodeTypeId.GetText());

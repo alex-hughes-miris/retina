@@ -3,11 +3,28 @@
 
 #include "pxr/pxr.h"
 #include "pxr/base/gf/vec3f.h"
+#include "pxr/base/gf/vec4f.h"
 #include "pxr/imaging/hd/material.h"
 
 #include <string>
 
 PXR_NAMESPACE_OPEN_SCOPE
+
+/// One UsdUVTexture wired to an input: the image and how its values are read.
+struct HdRetinaTexture {
+    /// Resolved path of the image; empty when the input has no texture.
+    std::string file;
+    /// 0 to 3 for the r, g, b or a output; -1 for rgb.
+    int channel = -1;
+    GfVec4f scale{1.0f};
+    GfVec4f bias{0.0f};
+    /// True when the file says its numbers are data, not sRGB colour.
+    bool raw = false;
+
+    bool Wired() const { return !file.empty(); }
+    /// Everything that changes the pixels made from it.
+    std::string Key() const;
+};
 
 /// The UsdPreviewSurface inputs the engine has a place for.
 struct HdRetinaSurface {
@@ -20,8 +37,8 @@ struct HdRetinaSurface {
     float ior = 1.5f;
     float clearcoat = 0.0f;
     float clearcoatRoughness = 0.01f;
-    /// Resolved path of the image wired to diffuseColor, or empty.
-    std::string diffuseTexture;
+    float normalScale = 1.0f;
+    HdRetinaTexture diffuseTexture, emissiveTexture, roughnessTexture, metallicTexture, opacityTexture, normalTexture;
 };
 
 class HdRetinaMaterial final : public HdMaterial {
