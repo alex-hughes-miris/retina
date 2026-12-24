@@ -1,0 +1,119 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    # A wall with a texture (red must come out top-left, blue bottom-right), a two-material
+    # floor through geometry subsets, a left-handed quad, and a camera rolled by 20 degrees.
+    def Mesh "Wall" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, 0, 0), (1, 0, 0), (1, 2, 0), (-1, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "faceVarying")
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Checker>
+    }
+
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 5, 2]
+        point3f[] points = [(-3, 0, 3), (0, 0, 3), (0, 0, 0), (-3, 0, 0), (3, 0, 3), (3, 0, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Green>
+
+        def GeomSubset "Right" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+            rel material:binding = </World/Looks/Yellow>
+        }
+    }
+
+    def Mesh "LeftHanded"
+    {
+        # Wound clockwise seen from +Z and declared left-handed: it must face the camera lit, not black.
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 3, 2, 1]
+        uniform token orientation = "leftHanded"
+        point3f[] points = [(1.4, 0, 0.5), (2.4, 0, 0.5), (2.4, 1, 0.5), (1.4, 1, 0.5)]
+        color3f[] primvars:displayColor = [(0.8, 0.8, 0.8)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Checker"
+        {
+            token outputs:surface.connect = </World/Looks/Checker/Surface.outputs:surface>
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Checker/Image.outputs:rgb>
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+            def Shader "Image"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @checker.png@
+                float2 inputs:st.connect = </World/Looks/Checker/St.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "St"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+        def Material "Green"
+        {
+            token outputs:surface.connect = </World/Looks/Green/Surface.outputs:surface>
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.1, 0.6, 0.1)
+                token outputs:surface
+            }
+        }
+        def Material "Yellow"
+        {
+            token outputs:surface.connect = </World/Looks/Yellow/Surface.outputs:surface>
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.8, 0.7, 0.05)
+                token outputs:surface
+            }
+        }
+    }
+
+    def DomeLight "Sky"
+    {
+        float inputs:intensity = 1
+    }
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.1, 100)
+        float focalLength = 28
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        float3 xformOp:rotateXYZ = (-10, 0, 20)
+        double3 xformOp:translate = (0, 1.6, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+}

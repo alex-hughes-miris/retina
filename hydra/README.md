@@ -1,0 +1,68 @@
+# hdRetina: Retina as a Hydra render delegate
+
+Lets any Hydra host (usdview, usdrecord, `UsdImagingGL.Engine`) render USD stages with Retina.
+It is a C++ plugin on top of the engine's C API (`src/motor/c_api.blood`, built as `libretina.so`).
+
+Status: early. Static scenes render; see "What works" below.
+
+## Build (Linux)
+
+Needs Blood 0.0.19, a C compiler, `glslang`, CMake and an OpenUSD build with imaging (developed against 26.03).
+
+```sh
+./c_api/build.sh                                   # libretina.so, retina.h, shaders -> salida/c_api
+cmake -S hydra -B build -Dpxr_DIR=$USD -DCMAKE_PREFIX_PATH=$USD
+cmake --build build -j
+cmake --install build --prefix $WHERE
+export PXR_PLUGINPATH_NAME=$WHERE/plugin/usd       # the renderer is then listed as "Retina"
+```
+
+`$WHERE/bin/render_usd <stage> <out.ppm> [width height] [camera path]` renders through Hydra without a
+window or OpenGL. It is the test for this folder:
+
+```sh
+$WHERE/bin/render_usd hydra/test/assets/cubes.usda cubes.ppm 480 270
+$WHERE/bin/render_usd hydra/test/assets/zup_cm.usda zup.ppm 480 270
+$WHERE/bin/render_usd hydra/test/assets/textured.usda textured.ppm 480 270
+```
+
+The engine needs Vulkan with ray queries. Without a GPU, Mesa's lavapipe (24.1 or newer) runs it on the CPU.
+
+## What works
+
+- Meshes: any polygons (triangulated), vertex or face-varying normals and `st`, smooth normals when there are none,
+  left-handed orientation, geometry subsets with their own material.
+- UsdPreviewSurface: diffuseColor (value or one texture), emissiveColor, roughness, metallic, opacity and
+  opacityThreshold, ior, clearcoat. Meshes without a material use `displayColor`.
+- One distant light (the engine's sun) and dome lights as a sky of one colour. With no lights the engine's
+  gradient sky lights the stage.
+- Perspective cameras, including roll.
+- AOVs: `color` (linear float). `normal` is written but has no test yet. The picture refines pass by pass
+  until `retina:passes`.
+- Z-up stages and stages not in metres, through the render settings below.
+
+## Render settings
+
+| Setting | Default | |
+|---|---|---|
+| `retina:samplesPerPass` | 4 | Paths per pixel in each pass |
+| `retina:passes` | 16 | Passes until the picture counts as converged |
+| `retina:bounces` | 6 | |
+| `retina:upAxis` | `Y` | Set to `Z` for Z-up stages: Hydra does not tell a delegate |
+| `retina:metersPerUnit` | 1.0 | The stage's value; the engine works in metres |
+
+`HDRETINA_SHADER_DIR` overrides where the compiled shaders are read from.
+
+## Not there yet
+
+- Any scene change rebuilds the whole engine scene, and the engine cannot release GPU memory yet, so an
+  interactive session leaks. Only the camera changes cheaply.
+- Instancers, curves, points, volumes, subdivision surfaces.
+- Depth and id AOVs (no picking in usdview), alpha.
+- Rect, sphere, disk and cylinder lights; dome light textures; more than one distant light.
+- Textures other than diffuseColor; texture transforms and wrap modes; MaterialX.
+- Depth of field, orthographic cameras, motion blur.
+- The denoiser (it needs OIDN with CUDA; the delegate keeps it off).
+- Distant light intensity is passed straight to the engine's sun irradiance; it is not calibrated against
+  other renderers.
+- Windows: untested. The C API builds on Linux only so far.

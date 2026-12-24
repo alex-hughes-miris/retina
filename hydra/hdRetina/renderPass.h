@@ -1,0 +1,60 @@
+#ifndef HDRETINA_RENDER_PASS_H
+#define HDRETINA_RENDER_PASS_H
+
+#include "pxr/pxr.h"
+#include "pxr/base/gf/matrix4d.h"
+#include "pxr/imaging/hd/renderPass.h"
+
+#include <cstdint>
+#include <vector>
+
+PXR_NAMESPACE_OPEN_SCOPE
+
+class HdRetinaRenderDelegate;
+class HdRetinaRenderParam;
+
+/// Owns the engine. Each Execute traces one more pass and averages it into the colour buffer,
+/// so the picture refines until the configured number of passes is reached.
+class HdRetinaRenderPass final : public HdRenderPass {
+public:
+    HdRetinaRenderPass(HdRenderIndex *index, HdRprimCollection const &collection, HdRetinaRenderDelegate *delegate,
+                       HdRetinaRenderParam *param);
+    ~HdRetinaRenderPass() override;
+
+    bool IsConverged() const override { return _converged; }
+
+protected:
+    void _Execute(HdRenderPassStateSharedPtr const &renderPassState, TfTokenVector const &renderTags) override;
+    void _MarkCollectionDirty() override {}
+
+private:
+    bool _Build(unsigned int width, unsigned int height);
+    void _Close();
+    bool _Check(int32_t code, const char *what);
+
+    HdRetinaRenderDelegate *_delegate;
+    HdRetinaRenderParam *_param;
+    uint64_t _engine = 0;
+    bool _open = false;
+    /// The scene failed to open: wait for it to change before trying again.
+    bool _broken = false;
+    int _sceneVersion = -1;
+    int _settingsVersion = -1;
+    unsigned int _width = 0;
+    unsigned int _height = 0;
+    GfMatrix4d _view{0.0};
+    GfMatrix4d _projection{0.0};
+    int _passes = 0;
+    int _targetPasses = 16;
+    bool _converged = false;
+    std::vector<double> _sum;
+    std::vector<float> _plane;
+    std::vector<float> _average;
+    std::vector<float> _normal;
+    /// Stage space to the engine's metres with +Y up.
+    GfMatrix4d _toEngine{1.0};
+};
+
+PXR_NAMESPACE_CLOSE_SCOPE
+
+#endif

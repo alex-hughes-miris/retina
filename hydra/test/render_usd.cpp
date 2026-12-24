@@ -1,0 +1,197 @@
+// Renders a USD file through hdRetina without a window or OpenGL, and writes a PPM.
+//
+//   render_usd <stage> <out.ppm> [width height] [camera prim path]
+//
+// Without a camera path it uses the first camera of the stage or, if there is none, frames the stage.
+// It goes through Hydra the way a host application does: plugin registry, render index, scene
+// delegate, task, render pass. It exits non-zero if the image comes out empty.
+#include "pxr/base/gf/camera.h"
+#include "pxr/base/gf/frustum.h"
+#include "pxr/base/gf/range3d.h"
+#include "pxr/base/tf/token.h"
+#include "pxr/imaging/cameraUtil/framing.h"
+#include "pxr/imaging/hd/camera.h"
+#include "pxr/imaging/hd/engine.h"
+#include "pxr/imaging/hd/renderBuffer.h"
+#include "pxr/imaging/hd/renderDelegate.h"
+#include "pxr/imaging/hd/renderIndex.h"
+#include "pxr/imaging/hd/renderPass.h"
+#include "pxr/imaging/hd/renderPassState.h"
+#include "pxr/imaging/hd/rendererPlugin.h"
+#include "pxr/imaging/hd/rendererPluginRegistry.h"
+#include "pxr/imaging/hd/rprimCollection.h"
+#include "pxr/imaging/hd/task.h"
+#include "pxr/imaging/hd/tokens.h"
+#include "pxr/usd/usd/prim.h"
+#include "pxr/usd/usd/primRange.h"
+#include "pxr/usd/usd/stage.h"
+#include "pxr/usd/usdGeom/bboxCache.h"
+#include "pxr/usd/usdGeom/camera.h"
+#include "pxr/usd/usdGeom/metrics.h"
+#include "pxr/usd/usdGeom/tokens.h"
+#include "pxr/usd/usdGeom/xformCommonAPI.h"
+#include "pxr/usdImaging/usdImaging/delegate.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+PXR_NAMESPACE_USING_DIRECTIVE
+
+namespace {
+
+class DrawTask final : public HdTask {
+public:
+    DrawTask(HdRenderPassSharedPtr const &pass, HdRenderPassStateSharedPtr const &state)
+        : HdTask(SdfPath::EmptyPath()), _pass(pass), _state(state)
+    {
+    }
+    void Sync(HdSceneDelegate *, HdTaskContext *, HdDirtyBits *dirtyBits) override
+    {
+        _pass->Sync();
+        *dirtyBits = HdChangeTracker::Clean;
+    }
+    void Prepare(HdTaskContext *, HdRenderIndex *renderIndex) override { _state->Prepare(renderIndex->GetResourceRegistry()); }
+    void Execute(HdTaskContext *) override { _pass->Execute(_state, GetRenderTags()); }
+    const TfTokenVector &GetRenderTags() const override
+    {
+        static const TfTokenVector tags = {HdRenderTagTokens->geometry};
+        return tags;
+    }
+
+private:
+    HdRenderPassSharedPtr _pass;
+    HdRenderPassStateSharedPtr _state;
+};
+
+/// A camera in the session layer that sees the whole stage from a three-quarter view.
+SdfPath FrameStage(UsdStageRefPtr const &stage, double aspect)
+{
+    const bool zUp = UsdGeomGetStageUpAxis(stage) == UsdGeomTokens->z;
+    UsdGeomBBoxCache boxes(UsdTimeCode::Default(), {UsdGeomTokens->default_, UsdGeomTokens->render});
+    const GfRange3d box = boxes.ComputeWorldBound(stage->GetPseudoRoot()).ComputeAlignedRange();
+    const GfVec3d centre = box.IsEmpty() ? GfVec3d(0.0) : box.GetMidpoint();
+    const double radius = box.IsEmpty() ? 1.0 : std::max(box.GetSize().GetLength() * 0.5, 1e-6);
+    GfCamera camera;
+    camera.SetPerspectiveFromAspectRatioAndFieldOfView(float(aspect), 35.0f, GfCamera::FOVVertical);
+    const double distance = radius / std::sin(35.0 * 0.5 * M_PI / 180.0) * 1.1;
+    const GfVec3d direction = (zUp ? GfVec3d(0.6, -0.7, 0.4) : GfVec3d(0.6, 0.4, 0.7)).GetNormalized();
+    GfMatrix4d view;
+    view.SetLookAt(centre + direction * distance, centre, zUp ? GfVec3d(0.0, 0.0, 1.0) : GfVec3d(0.0, 1.0, 0.0));
+    camera.SetTransform(view.GetInverse());
+    camera.SetClippingRange(GfRange1f(float(distance * 0.01), float(distance * 10.0)));
+    stage->SetEditTarget(stage->GetSessionLayer());
+    const SdfPath path("/hdRetinaTestCamera");
+    UsdGeomCamera::Define(stage, path).SetFromCamera(camera, UsdTimeCode::Default());
+    return path;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) {
+        std::fprintf(stderr, "usage: %s <stage> <out.ppm> [width height] [camera prim path]\n", argv[0]);
+        return 2;
+    }
+    const int width = argc > 4 ? std::atoi(argv[3]) : 320;
+    const int height = argc > 4 ? std::atoi(argv[4]) : 180;
+    UsdStageRefPtr stage = UsdStage::Open(argv[1]);
+    if (!stage || width <= 0 || height <= 0) {
+        std::fprintf(stderr, "cannot open %s\n", argv[1]);
+        return 1;
+    }
+    SdfPath cameraPath = argc > 5 ? SdfPath(argv[5]) : SdfPath();
+    if (cameraPath.IsEmpty()) {
+        for (UsdPrim const &prim : stage->Traverse()) {
+            if (prim.IsA<UsdGeomCamera>()) {
+                cameraPath = prim.GetPath();
+                break;
+            }
+        }
+    }
+    if (cameraPath.IsEmpty()) {
+        cameraPath = FrameStage(stage, double(width) / height);
+    }
+
+    HdRendererPlugin *plugin = HdRendererPluginRegistry::GetInstance().GetRendererPlugin(TfToken("HdRetinaRendererPlugin"));
+    if (!plugin) {
+        std::fprintf(stderr, "HdRetinaRendererPlugin is not registered: is PXR_PLUGINPATH_NAME set?\n");
+        return 1;
+    }
+    HdRenderSettingsMap settings;
+    settings[TfToken("retina:upAxis")] = VtValue(std::string(UsdGeomGetStageUpAxis(stage) == UsdGeomTokens->z ? "Z" : "Y"));
+    settings[TfToken("retina:metersPerUnit")] = VtValue(UsdGeomGetStageMetersPerUnit(stage));
+    if (const char *passes = std::getenv("HDRETINA_TEST_PASSES")) {
+        settings[TfToken("retina:passes")] = VtValue(std::atoi(passes));
+    }
+    HdRenderDelegate *renderDelegate = plugin->CreateRenderDelegate(settings);
+    int failed = 1;
+    {
+        std::unique_ptr<HdRenderIndex> index(HdRenderIndex::New(renderDelegate, HdDriverVector()));
+        auto sceneDelegate = std::make_unique<UsdImagingDelegate>(index.get(), SdfPath::AbsoluteRootPath());
+        sceneDelegate->Populate(stage->GetPseudoRoot());
+        sceneDelegate->SetTime(UsdTimeCode::Default());
+
+        const HdCamera *camera = static_cast<const HdCamera *>(index->GetSprim(HdPrimTypeTokens->camera, cameraPath));
+        if (!camera) {
+            std::fprintf(stderr, "no camera at %s\n", cameraPath.GetText());
+            return 1;
+        }
+        std::unique_ptr<HdRenderBuffer> color(
+            static_cast<HdRenderBuffer *>(renderDelegate->CreateBprim(HdPrimTypeTokens->renderBuffer, SdfPath("/colorBuffer"))));
+        color->Allocate(GfVec3i(width, height, 1), HdFormatFloat32Vec4, false);
+
+        HdRenderPassSharedPtr pass =
+            renderDelegate->CreateRenderPass(index.get(), HdRprimCollection(HdTokens->geometry, HdReprSelector(HdReprTokens->smoothHull)));
+        HdRenderPassStateSharedPtr state = renderDelegate->CreateRenderPassState();
+        HdRenderPassAovBinding binding;
+        binding.aovName = HdAovTokens->color;
+        binding.renderBuffer = color.get();
+        state->SetAovBindings({binding});
+        state->SetCamera(camera);
+        state->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), width, height)));
+        state->SetOverrideWindowPolicy(CameraUtilFit);
+
+        HdEngine engine;
+        HdTaskSharedPtrVector tasks = {std::make_shared<DrawTask>(pass, state)};
+        int passes = 0;
+        do {
+            engine.Execute(index.get(), &tasks);
+            ++passes;
+        } while (!pass->IsConverged() && passes < 100000);
+
+        const float *pixels = static_cast<const float *>(color->Map());
+        FILE *f = std::fopen(argv[2], "wb");
+        if (!f) {
+            std::perror(argv[2]);
+            return 1;
+        }
+        std::fprintf(f, "P6\n%d %d\n255\n", width, height);
+        double sum = 0.0;
+        for (int y = height - 1; y >= 0; --y) {
+            for (int x = 0; x < width; ++x) {
+                const float *p = pixels + (size_t(y) * width + x) * 4;
+                unsigned char rgb[3];
+                for (int c = 0; c < 3; ++c) {
+                    sum += p[c];
+                    // Plain sRGB curve: the buffer is linear light.
+                    const float v = std::clamp(p[c], 0.0f, 1.0f);
+                    const float s = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+                    rgb[c] = static_cast<unsigned char>(std::lround(s * 255.0f));
+                }
+                std::fwrite(rgb, 1, 3, f);
+            }
+        }
+        std::fclose(f);
+        color->Unmap();
+        const double mean = sum / (double(width) * height * 3);
+        std::printf("%dx%d, %d passes, mean linear light %.4f\n", width, height, passes, mean);
+        failed = mean > 0.0 ? 0 : 1;
+    }
+    plugin->DeleteRenderDelegate(renderDelegate);
+    return failed;
+}

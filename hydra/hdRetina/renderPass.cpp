@@ -1,0 +1,416 @@
+#include "renderPass.h"
+
+#include "light.h"
+#include "material.h"
+#include "mesh.h"
+#include "renderBuffer.h"
+#include "renderDelegate.h"
+#include "scene.h"
+
+#include "retina.h"
+
+#include "pxr/base/arch/env.h"
+#include "pxr/base/gf/rotation.h"
+#include "pxr/base/plug/plugin.h"
+#include "pxr/base/plug/thisPlugin.h"
+#include "pxr/base/tf/getenv.h"
+#include "pxr/imaging/hd/renderPassState.h"
+#include "pxr/imaging/hd/tokens.h"
+#include "pxr/imaging/hio/image.h"
+
+#include <cmath>
+#include <map>
+#include <string>
+
+PXR_NAMESPACE_OPEN_SCOPE
+
+namespace {
+
+/// The Blood runtime wants to know each foreign thread once.
+void EnterThread()
+{
+    struct Guard {
+        Guard() { blood_thread_enter(); }
+        ~Guard() { blood_thread_leave(); }
+    };
+    thread_local Guard guard;
+}
+
+std::string ShaderFolder()
+{
+    const std::string fromEnv = TfGetenv("HDRETINA_SHADER_DIR");
+    if (!fromEnv.empty()) {
+        return fromEnv;
+    }
+    return PlugFindPluginResource(PLUG_THIS_PLUGIN, "shaders", false);
+}
+
+void SurfaceToFloats(HdRetinaSurface const &s, uint32_t image, float m[RETINA_MATERIAL_FLOATS])
+{
+    for (size_t i = 0; i < RETINA_MATERIAL_FLOATS; ++i) {
+        m[i] = 0.0f;
+    }
+    m[0] = s.diffuseColor[0]; m[1] = s.diffuseColor[1]; m[2] = s.diffuseColor[2];
+    m[3] = s.roughness;
+    m[4] = s.emissiveColor[0]; m[5] = s.emissiveColor[1]; m[6] = s.emissiveColor[2];
+    m[7] = s.metallic;
+    m[9] = 0.01f; m[10] = 0.005f; m[11] = 0.003f;
+    m[13] = s.ior;
+    m[14] = s.opacity;
+    m[15] = s.opacity < 1.0f ? (s.opacityThreshold > 0.0f ? float(RETINA_ALPHA_CUTOUT) : float(RETINA_ALPHA_BLEND))
+                             : float(RETINA_ALPHA_OPAQUE);
+    m[16] = s.opacityThreshold > 0.0f ? s.opacityThreshold : 0.5f;
+    m[17] = s.clearcoat;
+    m[18] = s.clearcoatRoughness;
+    m[22] = 0.5f;
+    m[24] = float(image);
+}
+
+/// Reads an 8-bit image as RGBA8 with its first row on top. Empty when it cannot be read.
+std::vector<uint8_t> LoadImage(std::string const &path, int *width, int *height)
+{
+    HioImageSharedPtr image = HioImage::OpenForReading(path);
+    if (!image) {
+        return {};
+    }
+    // The reader hands pixels over only in the file's own format.
+    HioImage::StorageSpec spec;
+    spec.width = image->GetWidth();
+    spec.height = image->GetHeight();
+    spec.depth = 1;
+    spec.format = image->GetFormat();
+    spec.flipped = false;
+    const int channels = int(HioGetComponentCount(spec.format));
+    if (spec.width <= 0 || spec.height <= 0 || HioGetHioType(spec.format) != HioTypeUnsignedByte || channels < 1 || channels > 4) {
+        return {};
+    }
+    const size_t count = size_t(spec.width) * spec.height;
+    std::vector<uint8_t> file(count * channels);
+    spec.data = file.data();
+    if (!image->Read(spec)) {
+        return {};
+    }
+    std::vector<uint8_t> pixels(count * 4);
+    for (size_t i = 0; i < count; ++i) {
+        const uint8_t *from = &file[i * channels];
+        uint8_t *to = &pixels[i * 4];
+        // One and two channels are grey and grey with alpha.
+        to[0] = from[0];
+        to[1] = channels >= 3 ? from[1] : from[0];
+        to[2] = channels >= 3 ? from[2] : from[0];
+        to[3] = channels == 4 ? from[3] : (channels == 2 ? from[1] : 255);
+    }
+    *width = spec.width;
+    *height = spec.height;
+    return pixels;
+}
+
+} // namespace
+
+HdRetinaRenderPass::HdRetinaRenderPass(HdRenderIndex *index, HdRprimCollection const &collection,
+                                       HdRetinaRenderDelegate *delegate, HdRetinaRenderParam *param)
+    : HdRenderPass(index, collection), _delegate(delegate), _param(param)
+{
+}
+
+HdRetinaRenderPass::~HdRetinaRenderPass()
+{
+    EnterThread();
+    _Close();
+}
+
+void HdRetinaRenderPass::_Close()
+{
+    if (_engine != 0) {
+        // The engine has no teardown yet: this forgets it, and its GPU memory stays until the process ends.
+        retina_free(_engine);
+        _engine = 0;
+    }
+    _open = false;
+}
+
+bool HdRetinaRenderPass::_Check(int32_t code, const char *what)
+{
+    if (code == RETINA_OK) {
+        return true;
+    }
+    char text[512] = {0};
+    if (_engine != 0) {
+        retina_error(_engine, reinterpret_cast<uint8_t *>(text), sizeof(text) - 1);
+    }
+    const char *trap = code == 0 ? blood_last_trap_msg() : nullptr;
+    TF_RUNTIME_ERROR("hdRetina: %s failed with code %d (vulkan %d): %s%s", what, int(code),
+                     _engine != 0 ? int(retina_gpu_code(_engine)) : 0, text, trap ? trap : "");
+    return false;
+}
+
+bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
+{
+    _Close();
+    if (!_Check(retina_new(&_engine), "retina_new")) {
+        return false;
+    }
+
+    const std::string up = _delegate->GetRenderSetting<std::string>(HdRetinaRenderSettingsTokens->upAxis, "Y");
+    const double metres = _delegate->GetRenderSetting<double>(HdRetinaRenderSettingsTokens->metersPerUnit, 1.0);
+    _toEngine = GfMatrix4d(1.0);
+    if (up == "Z" || up == "z") {
+        _toEngine.SetRotate(GfRotation(GfVec3d(1.0, 0.0, 0.0), -90.0));
+    }
+    _toEngine = _toEngine * GfMatrix4d().SetScale(metres > 0.0 ? metres : 1.0);
+
+    // Materials first: meshes name them triangle by triangle.
+    std::map<std::string, uint32_t> images;
+    std::map<SdfPath, uint32_t> materials;
+    for (auto const &entry : _param->materials) {
+        HdRetinaSurface const &s = entry.second->surface;
+        uint32_t image = 0;
+        if (!s.diffuseTexture.empty()) {
+            auto known = images.find(s.diffuseTexture);
+            if (known != images.end()) {
+                image = known->second;
+            } else {
+                int w = 0, h = 0;
+                const std::vector<uint8_t> pixels = LoadImage(s.diffuseTexture, &w, &h);
+                if (pixels.empty()) {
+                    TF_WARN("hdRetina: cannot read the image %s", s.diffuseTexture.c_str());
+                } else if (!_Check(retina_add_image(_engine, uint32_t(w), uint32_t(h), pixels.data(), pixels.size(), &image),
+                                   "retina_add_image")) {
+                    return false;
+                }
+                images[s.diffuseTexture] = image;
+            }
+        }
+        float m[RETINA_MATERIAL_FLOATS];
+        SurfaceToFloats(s, image, m);
+        uint32_t id = 0;
+        if (!_Check(retina_add_material(_engine, m, RETINA_MATERIAL_FLOATS, &id), "retina_add_material")) {
+            return false;
+        }
+        materials[entry.first] = id;
+    }
+    // Meshes without a material take their display colour, or mid grey.
+    std::map<std::array<int, 3>, uint32_t> fallbacks;
+    auto fallback = [&](GfVec3f const &color, uint32_t *id) {
+        const std::array<int, 3> key = {int(color[0] * 1000), int(color[1] * 1000), int(color[2] * 1000)};
+        auto known = fallbacks.find(key);
+        if (known != fallbacks.end()) {
+            *id = known->second;
+            return true;
+        }
+        HdRetinaSurface s;
+        s.diffuseColor = color;
+        float m[RETINA_MATERIAL_FLOATS];
+        SurfaceToFloats(s, 0, m);
+        if (!_Check(retina_add_material(_engine, m, RETINA_MATERIAL_FLOATS, id), "retina_add_material")) {
+            return false;
+        }
+        fallbacks[key] = *id;
+        return true;
+    };
+
+    size_t objects = 0;
+    for (HdRetinaMesh *mesh : _param->meshes) {
+        if (!mesh->visible || mesh->indices.empty()) {
+            continue;
+        }
+        uint32_t material = 0;
+        auto bound = materials.find(mesh->GetMaterialId());
+        if (bound != materials.end()) {
+            material = bound->second;
+        } else if (!fallback(mesh->hasDisplayColor ? mesh->displayColor : GfVec3f(0.18f), &material)) {
+            return false;
+        }
+        std::vector<uint32_t> perTriangle;
+        if (!mesh->triangleMaterials.empty()) {
+            perTriangle.reserve(mesh->triangleMaterials.size());
+            for (SdfPath const &path : mesh->triangleMaterials) {
+                auto it = materials.find(path);
+                perTriangle.push_back(it != materials.end() ? it->second : material);
+            }
+        }
+        uint64_t meshId = 0;
+        if (!_Check(retina_add_mesh(_engine, mesh->points.data(), mesh->points.size(), mesh->normals.data(), mesh->normals.size(),
+                                    mesh->uvs.data(), mesh->uvs.size(), mesh->indices.data(), mesh->indices.size(),
+                                    perTriangle.data(), perTriangle.size(), &meshId),
+                    mesh->GetId().GetText())) {
+            return false;
+        }
+        const GfMatrix4d m = mesh->transform * _toEngine;
+        float t[12];
+        for (int row = 0; row < 4; ++row) {
+            for (int c = 0; c < 3; ++c) {
+                t[row * 3 + c] = float(m[row][c]);
+            }
+        }
+        uint64_t objectId = 0;
+        if (!_Check(retina_add_object(_engine, meshId, material, t, 12, &objectId), "retina_add_object")) {
+            return false;
+        }
+        ++objects;
+    }
+    if (objects == 0) {
+        // Nothing to draw: leave the buffers at their clear value.
+        _Close();
+        return false;
+    }
+
+    // Lights. With none at all the engine's own gradient sky lights the scene.
+    GfVec3f dome(0.0f);
+    bool anyLight = false;
+    const HdRetinaLight *sun = nullptr;
+    for (HdRetinaLight *light : _param->lights) {
+        if (!light->visible) {
+            continue;
+        }
+        anyLight = true;
+        if (light->type == HdPrimTypeTokens->domeLight) {
+            dome += light->light;
+        } else if (!sun) {
+            sun = light;
+        } else {
+            TF_WARN("hdRetina: only one distant light is drawn; %s is ignored", light->GetId().GetText());
+        }
+    }
+    if (anyLight) {
+        const float sky[3] = {dome[0], dome[1], dome[2]};
+        if (!_Check(retina_set_sky(_engine, sky, 3, sky, 3, sky, 3), "retina_set_sky")) {
+            return false;
+        }
+    }
+    if (sun) {
+        const GfVec3d d = _toEngine.TransformDir(GfVec3d(sun->towards)).GetNormalized();
+        const float towards[3] = {float(d[0]), float(d[1]), float(d[2])};
+        const float light[3] = {sun->light[0], sun->light[1], sun->light[2]};
+        if (!_Check(retina_set_sun(_engine, towards, 3, light, 3, sun->radius), "retina_set_sun")) {
+            return false;
+        }
+    }
+
+    const int samples = std::max(1, _delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->samplesPerPass, 4));
+    const int bounces = std::max(0, _delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->bounces, 6));
+    _targetPasses = std::max(1, _delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->passes, 16));
+    if (!_Check(retina_configure(_engine, width, height, 1, uint32_t(samples), uint32_t(bounces), 0), "retina_configure")) {
+        return false;
+    }
+    const std::string shaders = ShaderFolder();
+    if (!_Check(retina_open(_engine, reinterpret_cast<const uint8_t *>(shaders.data()), shaders.size()), "retina_open")) {
+        return false;
+    }
+    _open = true;
+    _width = width;
+    _height = height;
+    return true;
+}
+
+void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassState, TfTokenVector const &)
+{
+    EnterThread();
+    HdRetinaRenderBuffer *color = nullptr;
+    HdRetinaRenderBuffer *normal = nullptr;
+    for (HdRenderPassAovBinding const &binding : renderPassState->GetAovBindings()) {
+        auto *buffer = static_cast<HdRetinaRenderBuffer *>(binding.renderBuffer);
+        if (binding.aovName == HdAovTokens->color) {
+            color = buffer;
+        } else if (binding.aovName == HdAovTokens->normal) {
+            normal = buffer;
+        }
+    }
+    HdRetinaRenderBuffer *any = color ? color : normal;
+    if (!any || any->GetWidth() == 0 || any->GetHeight() == 0) {
+        _converged = true;
+        return;
+    }
+    const unsigned int width = any->GetWidth();
+    const unsigned int height = any->GetHeight();
+
+    const int sceneVersion = _param->version.load();
+    const int settingsVersion = _param->settingsVersion.load();
+    bool restart = false;
+    if (sceneVersion != _sceneVersion || settingsVersion != _settingsVersion || width != _width || height != _height) {
+        // The engine holds a fixed scene, so any change means opening a new one.
+        _sceneVersion = sceneVersion;
+        _settingsVersion = settingsVersion;
+        _width = width;
+        _height = height;
+        _broken = !_Build(width, height);
+        restart = true;
+    }
+    if (_broken || !_open) {
+        _converged = true;
+        for (HdRetinaRenderBuffer *b : {color, normal}) {
+            if (b) {
+                b->SetConverged(true);
+            }
+        }
+        return;
+    }
+
+    const GfMatrix4d view = renderPassState->GetWorldToViewMatrix();
+    const GfMatrix4d projection = renderPassState->GetProjectionMatrix();
+    if (restart || view != _view || projection != _projection) {
+        _view = view;
+        _projection = projection;
+        const GfMatrix4d toWorld = view.GetInverse() * _toEngine;
+        const GfVec3d eye = toWorld.ExtractTranslation();
+        const GfVec3d front = toWorld.TransformDir(GfVec3d(0.0, 0.0, -1.0)).GetNormalized();
+        const GfVec3d upDir = toWorld.TransformDir(GfVec3d(0.0, 1.0, 0.0)).GetNormalized();
+        // The engine builds its camera from the world's +Y and then rolls it by `giro`.
+        const GfVec3d side0 = GfCross(front, GfVec3d(0.0, 1.0, 0.0)).GetNormalized();
+        const GfVec3d up0 = GfCross(side0, front);
+        const double roll = std::atan2(-GfDot(upDir, side0), GfDot(upDir, up0));
+        if (projection[3][3] != 0.0) {
+            TF_WARN("hdRetina: orthographic cameras are not supported; drawing in perspective");
+        }
+        const double fov = projection[1][1] > 0.0 ? 2.0 * std::atan(1.0 / projection[1][1]) * 180.0 / M_PI : 40.0;
+        const GfVec3d target = eye + front;
+        const float e[3] = {float(eye[0]), float(eye[1]), float(eye[2])};
+        const float t[3] = {float(target[0]), float(target[1]), float(target[2])};
+        if (!_Check(retina_set_camera(_engine, e, 3, t, 3, float(roll), float(fov), 0.0f, 0.0f), "retina_set_camera")) {
+            _broken = true;
+            return;
+        }
+        restart = true;
+    }
+    if (restart) {
+        _passes = 0;
+        _converged = false;
+        _sum.assign(size_t(width) * height * 3, 0.0);
+    }
+
+    if (_passes < _targetPasses) {
+        const size_t count = size_t(width) * height * 3;
+        _plane.resize(count);
+        if (!_Check(retina_render(_engine, uint32_t(_passes)), "retina_render")
+            || !_Check(retina_read_plane(_engine, RETINA_PLANE_LIGHT, _plane.data(), count), "retina_read_plane")) {
+            _broken = true;
+            return;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            _sum[i] += _plane[i];
+        }
+        ++_passes;
+        if (color) {
+            _average.resize(count);
+            const double scale = 1.0 / _passes;
+            for (size_t i = 0; i < count; ++i) {
+                _average[i] = float(_sum[i] * scale);
+            }
+            color->Write(_average.data(), width, height, 3, 1.0f);
+        }
+        if (normal && _passes == 1) {
+            _normal.resize(count);
+            if (_Check(retina_read_plane(_engine, RETINA_PLANE_NORMAL, _normal.data(), count), "retina_read_plane")) {
+                normal->Write(_normal.data(), width, height, 3, 1.0f);
+            }
+        }
+    }
+    _converged = _passes >= _targetPasses;
+    for (HdRetinaRenderBuffer *b : {color, normal}) {
+        if (b) {
+            b->SetConverged(_converged);
+        }
+    }
+}
+
+PXR_NAMESPACE_CLOSE_SCOPE
