@@ -1,0 +1,363 @@
+// C ABI over the engine, for hosts that are not Blood programs (a Hydra render delegate, for one).
+//
+// Build:  blood build . --emit cdylib --emit-header retina.h -o libretina.so
+//
+// A host makes an engine, fills its scene, opens the GPU once, then renders and reads pixels:
+//
+//   retina_new -> retina_add_image / retina_add_material / retina_add_mesh / retina_add_object
+//              -> retina_set_camera / retina_set_sky / retina_set_sun / retina_configure
+//              -> retina_open -> (retina_set_* , retina_render, retina_read_*)* -> retina_free
+//
+// Every call returns RETINA_OK (1) or a negative code; 0 means a trap crossed the boundary
+// (see blood_last_trap_msg in the generated header). retina_error gives the text of the last failure.
+//
+// Conventions are the engine's: metres, +Y up, vertical FOV in degrees, images with the first row at v = 0.
+// After retina_open the set of meshes, materials, images and objects is fixed: transforms, visibility,
+// material values, camera, sky and sun can still change between renders.
+// One engine must be driven from one thread at a time.
+namespace motor
+
+@export("RETINA_OK")
+pub const C_OK: i32 = 1
+/// Unknown handle, or the engine is busy in another call.
+@export("RETINA_BAD_HANDLE")
+pub const C_BAD_HANDLE: i32 = -1
+/// An argument has the wrong length or names something that does not exist.
+@export("RETINA_BAD_ARGUMENT")
+pub const C_BAD_ARGUMENT: i32 = -2
+/// The call is not allowed in this state: scene edits after retina_open, or rendering before it.
+@export("RETINA_BAD_STATE")
+pub const C_BAD_STATE: i32 = -3
+/// Shaders could not be read from the given folder.
+@export("RETINA_NO_SHADERS")
+pub const C_NO_SHADERS: i32 = -4
+/// Vulkan or the denoiser refused. retina_error has the step and retina_gpu_code the Vulkan result.
+@export("RETINA_GPU")
+pub const C_GPU: i32 = -5
+
+@export("RETINA_ALPHA_OPAQUE")
+pub const C_ALPHA_OPAQUE: u32 = 0
+@export("RETINA_ALPHA_BLEND")
+pub const C_ALPHA_BLEND: u32 = 1
+@export("RETINA_ALPHA_CUTOUT")
+pub const C_ALPHA_CUTOUT: u32 = 2
+
+/// Planes for retina_read_plane: linear RGB floats, before denoising and grading.
+@export("RETINA_PLANE_LIGHT")
+pub const C_PLANE_LIGHT: u32 = 0
+@export("RETINA_PLANE_ALBEDO")
+pub const C_PLANE_ALBEDO: u32 = 1
+@export("RETINA_PLANE_NORMAL")
+pub const C_PLANE_NORMAL: u32 = 2
+
+/// Numbers in a material, in the order retina_add_material and retina_set_material take them.
+/// Image slots hold the id from retina_add_image, or 0 for none.
+@export("RETINA_MATERIAL_FLOATS")
+pub const C_MATERIAL_FLOATS: u64 = 28
+
+priv struct Motor {
+    e: Escena
+    a: Ajustes
+    /// Empty until retina_open; then the one renderer, used in place.
+    r: Vec<Render> = []
+    fallo: str = ""
+    codigo: i32 = 0
+}
+
+priv fn v3_en(d: [f32], i: u64) -> math.Vec3 { math.Vec3.new(d[i], d[i + 1], d[i + 2]) }
+
+priv fn textura_c(x: f32, n: u64) -> Option<Textura> {
+    if x < 0.0 || x.to_u64() > n || x != x.floor() { return .None }
+    .Some(Textura { imagen: x.to_u32() })
+}
+
+/// base rgb, roughness, emission rgb, metallic | subsurface weight, subsurface radius rgb (m), glass, ior, opacity, alpha mode |
+/// alpha cutoff, coat, coat roughness, sheen rgb, sheen roughness, thin (0/1) | base map, emission map, metal-roughness map,
+/// normal map, normal scale, shadowless (0/1)
+priv fn material_c(d: [f32], imagenes: u64) -> Option<Material> {
+    if d.len() != C_MATERIAL_FLOATS { return .None }
+    let alfa: Alfa = if d[15] == 0.0 { .Opaco } else if d[15] == 1.0 { .Mezcla } else if d[15] == 2.0 { .Recorte } else { return .None }
+    .Some(Material {
+        base: v3_en(d, 0), rugosidad: d[3], emision: v3_en(d, 4), metal: d[7]
+        translucido: d[8], alcance: v3_en(d, 9), cristal: d[12], ior: d[13], opacidad: d[14], alfa
+        corte: d[16], barniz: d[17], barniz_rugosidad: d[18], tela: v3_en(d, 19), tela_rugosidad: d[22], fino: d[23] != 0.0
+        mapa_base: textura_c(d[24], imagenes)?, mapa_emision: textura_c(d[25], imagenes)?
+        mapa_metal_rugosidad: textura_c(d[26], imagenes)?, mapa_normal: textura_c(d[27], imagenes)?
+        // The normal scale and the shadowless flag keep their defaults until a host needs them.
+    })
+}
+
+/// Three axes and a translation, twelve numbers, column after column.
+priv fn transform_c(d: [f32]) -> Option<math.Transform> {
+    if d.len() != 12 { return .None }
+    .Some(math.Transform { x_axis: v3_en(d, 0), y_axis: v3_en(d, 3), z_axis: v3_en(d, 6), translation: v3_en(d, 9) })
+}
+
+priv fn con(h: u64, f: |mut Motor| -> i32 from { f }) -> i32 from { f } {
+    std.hot.try_with_box_mut<Motor, i32>(h, f) ?? C_BAD_HANDLE
+}
+
+@export("retina_new")
+pub fn c_new(mut h: u64) -> i32 {
+    let e = Escena.nueva()
+    // A host grades its own image: leave the picture as traced.
+    e.revelado = Revelado { exposicion: 0.0, contraste: 1.0, saturacion: 1.0, resplandor: 0.0, vineta: 0.0, grano: 0.0 }
+    h = std.hot.box_new(Motor { e, a: Ajustes { ancho: 640, alto: 360, trozos: 1, muestras: 16, limpiar: false } })
+    C_OK
+}
+
+/// Forgets the engine. Its GPU resources are not released yet: the engine has no teardown.
+@export("retina_free")
+pub fn c_free(h: u64) -> i32 {
+    if std.hot.try_box_drop<Motor>(h) { C_OK } else { C_BAD_HANDLE }
+}
+
+/// Copies the text of the last failure into `texto` and returns its full length in bytes.
+@export("retina_error")
+pub fn c_error(h: u64, mut texto: [u8]) -> u64 {
+    std.hot.try_with_box_mut<Motor, u64>(h, { mut m =>
+        let b = std.bytes.of_str(m.fallo)
+        for i in 0..std.num.min(b.len(), texto.len()) { texto[i] = b[i] }
+        b.len()
+    }) ?? 0
+}
+
+/// The Vulkan result of the last RETINA_GPU failure, 0 if Vulkan gave none.
+@export("retina_gpu_code")
+pub fn c_gpu_code(h: u64) -> i32 {
+    std.hot.try_with_box_mut<Motor, i32>(h, { mut m => m.codigo }) ?? 0
+}
+
+/// RGBA, 8 bits, first row at v = 0. `id` is what a material's image slot takes (ids start at 1).
+@export("retina_add_image")
+pub fn c_add_image(h: u64, ancho: u32, alto: u32, rgba: [u8], mut id: u32) -> i32 {
+    let sale: u32 = 0
+    let rc = con(h, { mut m =>
+        if m.r.len() != 0 { return C_BAD_STATE }
+        if ancho == 0 || alto == 0 || rgba.len() != ancho.to_u64() * alto.to_u64() * 4 { return C_BAD_ARGUMENT }
+        sale = m.e.imagen(image.Image { w: ancho, h: alto, pixels: rgba.to_vec() }).imagen
+        C_OK
+    })
+    id = sale
+    rc
+}
+
+@export("retina_add_material")
+pub fn c_add_material(h: u64, valores: [f32], mut id: u32) -> i32 {
+    let sale: u32 = 0
+    let rc = con(h, { mut m =>
+        if m.r.len() != 0 { return C_BAD_STATE }
+        let mat = material_c(valores, m.e.imagenes.len()) ?? return C_BAD_ARGUMENT
+        sale = m.e.material(mat)
+        C_OK
+    })
+    id = sale
+    rc
+}
+
+/// Changes the numbers of a material. Its image slots must stay as they were once the engine is open.
+@export("retina_set_material")
+pub fn c_set_material(h: u64, id: u32, valores: [f32]) -> i32 {
+    con(h, { mut m =>
+        if id.to_u64() >= m.e.materiales.len() { return C_BAD_ARGUMENT }
+        let mat = material_c(valores, m.e.imagenes.len()) ?? return C_BAD_ARGUMENT
+        let antes = m.e.materiales[id.to_u64()]
+        if m.r.len() != 0 && (mat.mapa_base.imagen != antes.mapa_base.imagen || mat.mapa_emision.imagen != antes.mapa_emision.imagen
+            || mat.mapa_metal_rugosidad.imagen != antes.mapa_metal_rugosidad.imagen || mat.mapa_normal.imagen != antes.mapa_normal.imagen) {
+            return C_BAD_STATE
+        }
+        m.e.materiales[id.to_u64()] = mat
+        C_OK
+    })
+}
+
+/// Triangles. `puntos` and `normales` hold three numbers per vertex and `uv` two (or none at all).
+/// `materiales` is empty, or one material id per triangle that overrides the object's.
+@export("retina_add_mesh")
+pub fn c_add_mesh(h: u64, puntos: [f32], normales: [f32], uv: [f32], indices: [u32], materiales: [u32], mut id: u64) -> i32 {
+    let sale: u64 = 0
+    let rc = con(h, { mut m =>
+        if m.r.len() != 0 { return C_BAD_STATE }
+        let n = puntos.len() / 3
+        if n == 0 || puntos.len() != n * 3 || normales.len() != n * 3 || (uv.len() != 0 && uv.len() != n * 2) { return C_BAD_ARGUMENT }
+        if indices.len() == 0 || indices.len() % 3 != 0 || (materiales.len() != 0 && materiales.len() != indices.len() / 3) { return C_BAD_ARGUMENT }
+        for i in indices { if i.to_u64() >= n { return C_BAD_ARGUMENT } }
+        for k in materiales { if k.to_u64() >= m.e.materiales.len() { return C_BAD_ARGUMENT } }
+        let malla = Malla.vacia()
+        malla.vertices = Vec.with_capacity(n * 8)
+        for i in 0..n {
+            let (u, v) = if uv.len() != 0 { (uv[i * 2], uv[i * 2 + 1]) } else { (0.0f32, 0.0f32) }
+            malla.vertices.push(puntos[i * 3])
+            malla.vertices.push(puntos[i * 3 + 1])
+            malla.vertices.push(puntos[i * 3 + 2])
+            malla.vertices.push(u)
+            malla.vertices.push(normales[i * 3])
+            malla.vertices.push(normales[i * 3 + 1])
+            malla.vertices.push(normales[i * 3 + 2])
+            malla.vertices.push(v)
+        }
+        malla.indices = indices.to_vec()
+        malla.mats = materiales.to_vec()
+        sale = m.e.malla(malla)
+        C_OK
+    })
+    id = sale
+    rc
+}
+
+/// Places a mesh. `transformacion` is twelve numbers: the X, Y and Z axes and then the translation.
+@export("retina_add_object")
+pub fn c_add_object(h: u64, malla: u64, material: u32, transformacion: [f32], mut id: u64) -> i32 {
+    let sale: u64 = 0
+    let rc = con(h, { mut m =>
+        if m.r.len() != 0 { return C_BAD_STATE }
+        if malla >= m.e.mallas.len() || material.to_u64() >= m.e.materiales.len() { return C_BAD_ARGUMENT }
+        let t = transform_c(transformacion) ?? return C_BAD_ARGUMENT
+        sale = m.e.objeto(malla, material, t)
+        C_OK
+    })
+    id = sale
+    rc
+}
+
+@export("retina_set_transform")
+pub fn c_set_transform(h: u64, objeto: u64, transformacion: [f32]) -> i32 {
+    con(h, { mut m =>
+        if objeto >= m.e.objetos.len() { return C_BAD_ARGUMENT }
+        m.e.objetos[objeto].t = transform_c(transformacion) ?? return C_BAD_ARGUMENT
+        C_OK
+    })
+}
+
+@export("retina_set_visible")
+pub fn c_set_visible(h: u64, objeto: u64, visible: u32) -> i32 {
+    con(h, { mut m =>
+        if objeto >= m.e.objetos.len() { return C_BAD_ARGUMENT }
+        m.e.objetos[objeto].visible = visible != 0
+        C_OK
+    })
+}
+
+/// `ojo` and `mira` are three numbers each. `fov` is the vertical angle in degrees, `giro` the roll in radians,
+/// `lente` the lens radius in metres (0: everything sharp) and `foco` the focused distance (0: the point looked at).
+@export("retina_set_camera")
+pub fn c_set_camera(h: u64, ojo: [f32], mira: [f32], giro: f32, fov: f32, lente: f32, foco: f32) -> i32 {
+    con(h, { mut m =>
+        if ojo.len() != 3 || mira.len() != 3 || !(fov > 0.0 && fov < 180.0) { return C_BAD_ARGUMENT }
+        m.e.camara = Camara { ojo: v3_en(ojo, 0), mira: v3_en(mira, 0), giro, fov, lente, foco, toma: m.e.camara.toma }
+        C_OK
+    })
+}
+
+/// Gradient sky: linear RGB at the zenith, at the horizon and below it.
+@export("retina_set_sky")
+pub fn c_set_sky(h: u64, cenit: [f32], horizonte: [f32], suelo: [f32]) -> i32 {
+    con(h, { mut m =>
+        if cenit.len() != 3 || horizonte.len() != 3 || suelo.len() != 3 { return C_BAD_ARGUMENT }
+        m.e.cielo.cenit = v3_en(cenit, 0)
+        m.e.cielo.horizonte = v3_en(horizonte, 0)
+        m.e.cielo.suelo = v3_en(suelo, 0)
+        C_OK
+    })
+}
+
+/// The one distant light: direction towards it, its light in linear RGB and its apparent radius in degrees.
+@export("retina_set_sun")
+pub fn c_set_sun(h: u64, hacia: [f32], luz: [f32], radio: f32) -> i32 {
+    con(h, { mut m =>
+        if hacia.len() != 3 || luz.len() != 3 || !(radio >= 0.0) { return C_BAD_ARGUMENT }
+        m.e.cielo.sol = v3_en(hacia, 0).try_normalize() ?? return C_BAD_ARGUMENT
+        m.e.cielo.luz_sol = v3_en(luz, 0)
+        m.e.cielo.radio_sol = radio
+        C_OK
+    })
+}
+
+/// Image size and quality. Each render traces `instantes` × `muestras` paths per pixel.
+/// The size and the denoiser are fixed by retina_open; the rest can change between renders.
+@export("retina_configure")
+pub fn c_configure(h: u64, ancho: u32, alto: u32, instantes: u32, muestras: u32, rebotes: u32, limpiar: u32) -> i32 {
+    con(h, { mut m =>
+        if ancho == 0 || alto == 0 || instantes == 0 || muestras == 0 { return C_BAD_ARGUMENT }
+        if m.r.len() != 0 {
+            if ancho != m.a.ancho || alto != m.a.alto || (limpiar != 0) != m.a.limpiar { return C_BAD_STATE }
+            m.r[0].a.trozos = instantes
+            m.r[0].a.muestras = muestras
+            m.r[0].a.rebotes = rebotes
+        }
+        m.a = Ajustes { ancho, alto, trozos: instantes, muestras, rebotes, limpiar: limpiar != 0, ..m.a }
+        C_OK
+    })
+}
+
+priv fn abre(mut m: Motor, carpeta: str) -> i32 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs } {
+    let spv = Shaders.lee(carpeta) catch { _ => {
+        m.fallo = "no se han podido leer los shaders de $carpeta"
+        return C_NO_SHADERS
+    } }
+    let r = Render.nuevo(m.a, m.e, spv) catch { motor.gpu.Error { donde, codigo } => {
+        m.fallo = donde.clone()
+        m.codigo = codigo
+        return C_GPU
+    } }
+    m.r.push(r)
+    C_OK
+}
+
+/// Opens the GPU and uploads the scene. `carpeta` is the folder with the compiled shaders (*.spv), in UTF-8.
+@export("retina_open")
+pub fn c_open(h: u64, carpeta: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { motor.nativo.Win, motor.nativo.Llama } { provide { std.sys.SystemFs } {
+        con(h, { mut m =>
+            if m.r.len() != 0 { return C_BAD_STATE }
+            if m.e.objetos.len() == 0 { m.fallo = "la escena no tiene objetos"; return C_BAD_STATE }
+            let ruta = std.text.from_utf8(carpeta.to_vec()) ?? return C_BAD_ARGUMENT
+            abre(mut m, ruta)
+        })
+    } } }
+}
+
+priv fn traza_c(mut m: Motor, n: u32) -> i32 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } {
+    if m.r.len() == 0 { return C_BAD_STATE }
+    let _ = m.r[0].fotograma(mut m.e, n, { s, mut x => {} }) catch { motor.gpu.Error { donde, codigo } => {
+        m.fallo = donde.clone()
+        m.codigo = codigo
+        return C_GPU
+    } }
+    C_OK
+}
+
+/// Traces the scene as it stands. `n` only picks the random numbers: the same `n` repeats the same noise.
+@export("retina_render")
+pub fn c_render(h: u64, n: u32) -> i32 {
+    provide { std.Unsafe } { provide { motor.nativo.Win, motor.nativo.Llama } { con(h, { mut m => traza_c(mut m, n) }) } }
+}
+
+/// The finished image: RGBA, 8 bits, `ancho` × `alto` × 4 bytes, first row on top.
+@export("retina_read_rgba8")
+pub fn c_read_rgba8(h: u64, mut pixeles: [u8]) -> i32 {
+    con(h, { mut m =>
+        if m.r.len() == 0 { return C_BAD_STATE }
+        if pixeles.len() != m.r[0].imagen.len() { return C_BAD_ARGUMENT }
+        for i in 0..pixeles.len() { pixeles[i] = m.r[0].imagen[i] }
+        C_OK
+    })
+}
+
+priv fn lee_plano(mut m: Motor, plano: u32, mut sale: [f32]) -> i32 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } {
+    if m.r.len() == 0 { return C_BAD_STATE }
+    if plano > C_PLANE_NORMAL || sale.len() != m.r[0].a.ancho.to_u64() * m.r[0].a.alto.to_u64() * 3 { return C_BAD_ARGUMENT }
+    let v = m.r[0].plano(if plano == C_PLANE_LIGHT { .Luz } else if plano == C_PLANE_ALBEDO { .Albedo } else { .Normal }) catch { motor.gpu.Error { donde, codigo } => {
+        m.fallo = donde.clone()
+        m.codigo = codigo
+        return C_GPU
+    } }
+    for i in 0..sale.len() { sale[i] = v[i] }
+    C_OK
+}
+
+/// One of the traced planes: `ancho` × `alto` × 3 floats in linear RGB, first row on top.
+@export("retina_read_plane")
+pub fn c_read_plane(h: u64, plano: u32, mut valores: [f32]) -> i32 {
+    provide { std.Unsafe } { provide { motor.nativo.Win, motor.nativo.Llama } { con(h, { mut m => lee_plano(mut m, plano, mut valores) }) } }
+}

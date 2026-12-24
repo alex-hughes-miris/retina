@@ -67,8 +67,8 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
 
 pub enum Plano { Luz, Albedo, Normal }
 
-/// Media de la luz o de uno de los dos auxiliares que recibe el limpiador.
-pub fn Render.plano_en(mut r: Render, plano: Plano, x0: u32, y0: u32, lado: u32) -> math.Vec3
+/// Un plano entero tal como se trazó: tres números por píxel, en luz lineal.
+pub fn Render.plano(mut r: Render, plano: Plano) -> Vec<f32>
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let n = r.a.ancho.to_u64() * r.a.alto.to_u64() * 12
     let b = r.g.bufer(n, .Lectura)?
@@ -81,6 +81,13 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     let v: Vec<f32> = Vec.filled(n / 4, 0.0)
     let _ = motor.nativo.Win.trae_f32(mut v, b.mapa, n)
     r.g.suelta(b)
+    v
+}
+
+/// Media de la luz o de uno de los dos auxiliares que recibe el limpiador.
+pub fn Render.plano_en(mut r: Render, plano: Plano, x0: u32, y0: u32, lado: u32) -> math.Vec3
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
+    let v = r.plano(plano)?
     let s = math.Vec3.ZERO
     for y in y0..y0 + lado {
         for x in x0..x0 + lado {
