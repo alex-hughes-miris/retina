@@ -1,0 +1,2 @@
+# Shell scripts must keep Unix line endings even where git converts text files.
+c_api/*.sh text eol=lf
