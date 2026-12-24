@@ -737,6 +737,8 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     const int samples = std::max(1, _delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->samplesPerPass, 4));
     const int bounces = std::max(0, _delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->bounces, 6));
     _targetPasses = std::max(1, _delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->passes, 16));
+    _samples = samples;
+    _bounces = bounces;
     if (!_Check(retina_configure(_engine, width, height, 1, uint32_t(samples), uint32_t(bounces), 0), "retina_configure")) {
         return false;
     }
@@ -901,6 +903,8 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
     }
     if (restart) {
         _passes = 0;
+        _renders = 0;
+        _spent[0] = _spent[1] = _spent[2] = 0.0;
         _converged = false;
         _firstHitRead = false;
         _sum.assign(size_t(width) * height * 3, 0.0);
@@ -909,15 +913,28 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
     if (_passes < _targetPasses) {
         const size_t count = size_t(width) * height * 3;
         _plane.resize(count);
-        if (!_Check(retina_render(_engine, uint32_t(_passes)), "retina_render")
-            || !_Check(retina_read_plane(_engine, RETINA_PLANE_LIGHT, _plane.data(), count), "retina_read_plane")) {
+        // Reading the picture back costs more than tracing a pass, so each render traces as many passes as
+        // all the renders before it together: 1, 1, 2, 4, 8... The first pictures still come at once, and a
+        // long render reads back a handful of times. The engine averages the passes of one render itself.
+        const int batch = std::min(std::max(1, _passes), _targetPasses - _passes);
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!_Check(retina_configure(_engine, width, height, uint32_t(batch), uint32_t(_samples), uint32_t(_bounces), 0),
+                    "retina_configure")
+            || !_Check(retina_render(_engine, uint32_t(_renders)), "retina_render")) {
             _broken = true;
             return;
         }
-        for (size_t i = 0; i < count; ++i) {
-            _sum[i] += _plane[i];
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!_Check(retina_read_plane(_engine, RETINA_PLANE_LIGHT, _plane.data(), count), "retina_read_plane")) {
+            _broken = true;
+            return;
         }
-        ++_passes;
+        const auto t2 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < count; ++i) {
+            _sum[i] += double(_plane[i]) * batch;
+        }
+        _passes += batch;
+        ++_renders;
         if (color) {
             _average.resize(count);
             const double scale = 1.0 / _passes;
@@ -926,7 +943,15 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
             }
             color->Write(_average.data(), width, height, 3, 1.0f);
         }
-        if (normal && _passes == 1) {
+        const auto t3 = std::chrono::steady_clock::now();
+        _spent[0] += std::chrono::duration<double>(t1 - t0).count();
+        _spent[1] += std::chrono::duration<double>(t2 - t1).count();
+        _spent[2] += std::chrono::duration<double>(t3 - t2).count();
+        if (_passes >= _targetPasses && !TfGetenv("HDRETINA_TIMING").empty()) {
+            std::fprintf(stderr, "hdRetina passes: %d in %d renders, tracing %.2f s, reading back %.2f s, averaging %.2f s\n",
+                         _passes, _renders, _spent[0], _spent[1], _spent[2]);
+        }
+        if (normal && _renders == 1) {
             _normal.resize(count);
             if (_Check(retina_read_plane(_engine, RETINA_PLANE_NORMAL, _normal.data(), count), "retina_read_plane")) {
                 normal->Write(_normal.data(), width, height, 3, 1.0f);

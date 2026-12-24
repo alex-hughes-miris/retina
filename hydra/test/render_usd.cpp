@@ -191,7 +191,7 @@ int main(int argc, char **argv)
             }
         } while (!pass->IsConverged() && passes < 100000);
         const auto done = std::chrono::steady_clock::now();
-        std::printf("timing: first pass (sync, build, 1 pass) %.2f s, %d more passes %.2f s\n",
+        std::printf("timing: first render (sync, build, 1 pass) %.2f s, %d more renders %.2f s\n",
                     std::chrono::duration<double>(first - begun).count(), passes - 1,
                     std::chrono::duration<double>(done - first).count());
         if (const char *linear = std::getenv("HDRETINA_TEST_PFM")) {
@@ -236,7 +236,7 @@ int main(int argc, char **argv)
         depth->Unmap();
         primId->Unmap();
         const double mean = sum / (double(width) * height * 3);
-        std::printf("%dx%d, %d passes, mean linear light %.4f\n", width, height, passes, mean);
+        std::printf("%dx%d, %d renders, mean linear light %.4f\n", width, height, passes, mean);
         failed = mean > 0.0 ? 0 : 1;
 
         // Depth and ids: where a prim is seen the depth must lie strictly between the planes, and where

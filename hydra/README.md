@@ -61,8 +61,9 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
   gradient sky lights the stage.
 - Perspective cameras, including roll.
 - AOVs: `color` (linear float), `depth`, `primId`, `elementId` (the face) and `instanceId`. `normal` is written
-  but has no test yet. The picture refines pass by pass
-  until `retina:passes`.
+  but has no test yet. The picture refines until `retina:passes`
+  passes are traced. They are traced in growing batches (1, 1, 2, 4, 8...) because reading the picture back
+  from the GPU costs more than tracing a pass: 64 passes are read back 7 times.
 - Z-up stages and stages not in metres, through the render settings below.
 
 ## Render settings

@@ -47,8 +47,15 @@ private:
     unsigned int _height = 0;
     GfMatrix4d _view{0.0};
     GfMatrix4d _projection{0.0};
+    /// Passes traced so far, and how many engine renders that took. A render traces several passes at once
+    /// (see _Execute), so the picture is read back from the GPU a few times, not once per pass.
     int _passes = 0;
+    int _renders = 0;
     int _targetPasses = 16;
+    int _samples = 4;
+    /// Seconds spent tracing, reading the picture back and averaging it, for HDRETINA_TIMING.
+    double _spent[3] = {0.0, 0.0, 0.0};
+    int _bounces = 6;
     bool _converged = false;
     std::vector<double> _sum;
     std::vector<float> _plane;
