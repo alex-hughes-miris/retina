@@ -197,6 +197,10 @@ pub struct Camara {
     pub foco: f32 = 0.0
     /// La cámara no ve lo que queda más cerca que esta distancia, medida a lo largo de su eje.
     pub cerca: f32 = 0.0
+    /// Desplazamiento de la lente, como en una cámara de arquitectura: mueve el encuadre a la derecha (x) y hacia
+    /// arriba (y) sin girar la cámara. Va en tangentes: 1 es lo que mide medio encuadre de alto cuando el fov es 90.
+    pub desvio_x: f32 = 0.0
+    pub desvio_y: f32 = 0.0
     /// Número de plano. Al cambiarlo, el estabilizador no mezcla lo de antes y lo de después del corte.
     pub toma: u32 = 0
 }

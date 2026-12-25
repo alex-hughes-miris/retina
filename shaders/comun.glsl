@@ -65,6 +65,7 @@ layout(buffer_reference, scalar) readonly buffer Toma {
   vec3 suelo; uint pan_alto;
   uint64_t humos; uint n_humos; vec3 bruma; float bruma_densidad; uint rebotes_humo;
   uint64_t faroles; uint n_faroles; float sol_cos_cristal; uint cristal; uint reparto; float blanco, fallo;
+  vec2 desvio;   // desplazamiento de la lente, en tangentes
 };
 
 uint mezcla(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }

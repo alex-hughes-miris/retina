@@ -5,7 +5,7 @@
 // A host makes an engine, fills its scene, opens the GPU once, then renders and reads pixels:
 //
 //   retina_new -> retina_add_image / retina_add_material / retina_add_mesh / retina_add_object
-//              -> retina_set_camera / retina_set_near / retina_set_sky / retina_set_panorama / retina_set_sun / retina_configure
+//              -> retina_set_camera / retina_set_near / retina_set_lens_shift / retina_set_sky / retina_set_panorama / retina_set_sun / retina_configure
 //              -> retina_open -> (retina_set_* , retina_render, retina_read_*)* -> retina_free
 //
 // Every call returns RETINA_OK (1) or a negative code; 0 means a trap crossed the boundary
@@ -273,7 +273,7 @@ pub fn c_set_visible(h: u64, objeto: u64, visible: u32) -> i32 {
 pub fn c_set_camera(h: u64, ojo: [f32], mira: [f32], giro: f32, fov: f32, lente: f32, foco: f32) -> i32 {
     con(h, { mut m =>
         if ojo.len() != 3 || mira.len() != 3 || !(fov > 0.0 && fov < 180.0) { return C_BAD_ARGUMENT }
-        m.e.camara = Camara { ojo: v3_en(ojo, 0), mira: v3_en(mira, 0), giro, fov, lente, foco, cerca: m.e.camara.cerca, toma: m.e.camara.toma }
+        m.e.camara = Camara { ojo: v3_en(ojo, 0), mira: v3_en(mira, 0), giro, fov, lente, foco, cerca: m.e.camara.cerca, desvio_x: m.e.camara.desvio_x, desvio_y: m.e.camara.desvio_y, toma: m.e.camara.toma }
         C_OK
     })
 }
@@ -284,6 +284,18 @@ pub fn c_set_near(h: u64, metros: f32) -> i32 {
     con(h, { mut m =>
         if !(metros >= 0.0) { return C_BAD_ARGUMENT }
         m.e.camara.cerca = metros
+        C_OK
+    })
+}
+
+/// Lens shift, as on an architecture camera: moves the frame right (`x`) and up (`y`) without turning the camera.
+/// In tangents: 1 is half the frame's height when the vertical FOV is 90 degrees.
+@export("retina_set_lens_shift")
+pub fn c_set_lens_shift(h: u64, x: f32, y: f32) -> i32 {
+    con(h, { mut m =>
+        if !(x == x && y == y) { return C_BAD_ARGUMENT }
+        m.e.camara.desvio_x = x
+        m.e.camara.desvio_y = y
         C_OK
     })
 }

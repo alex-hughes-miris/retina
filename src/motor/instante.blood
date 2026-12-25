@@ -116,7 +116,12 @@ priv fn escribe_faroles(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32
     n
 }
 
+/// Un objeto que da luz: dónde está, cuánto ocupa y qué parte de la lista de triángulos es suya.
+priv struct GrupoLuz { centro: math.Vec3, radio: f32, masa: f32, antes: f32, primero: u32, cuantos: u32 }
+
 /// Escribe la lista de triángulos que dan luz. Devuelve cuántos son y dónde empieza cada objeto.
+/// Detrás de los triángulos van una fila de cabecera con el número de grupos y una fila por grupo: con entre 2 y
+/// MAX_GRUPOS_LUZ objetos, el trazador elige primero el objeto por su fuerza y su cercanía, y luego el triángulo.
 priv fn escribe_luces(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32>) -> u32 needs { std.Unsafe } {
     let suma: f64 = 0.0
     let n: u64 = 0
@@ -144,10 +149,23 @@ priv fn escribe_luces(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32>)
     if n == 0 || suma <= 0.0 { return 0 }
     let acum: f64 = 0.0
     let i: u64 = 0
+    let grupos: Vec<GrupoLuz> = []
+    let n_grupos: u64 = 0
+    for k_o in 0..e.objetos.len() { if inicio[k_o] >= 0 && e.mallas[e.objetos[k_o].malla].n_triangulos() > 0 { n_grupos += 1 } }
+    // Con grupos, la suma acumulada de cada triángulo va de 0 a 1 dentro de su objeto: una fuente un millón de
+    // veces más débil que otra conserva así el reparto entre sus triángulos, que en la suma de todas se pierde.
+    let con_grupos = n_grupos >= 2 && n_grupos <= MAX_GRUPOS_LUZ
     for k_o in 0..e.objetos.len() {
         if inicio[k_o] < 0 { continue }
+        let antes = acum
+        let primero = i
+        let menor = math.Vec3.splat(1.0e30)
+        let mayor = math.Vec3.splat(-1.0e30)
         let o = e.objetos[k_o].t
         let malla = e.mallas[e.objetos[k_o].malla]
+        let del_objeto: f64 = 0.0
+        for k in 0..malla.n_triangulos() { del_objeto += fuerza[i + k].to_f64() }
+        let dentro: f64 = 0.0
         let material = e.objetos[k_o].material
         let con_mapas = e.materiales[material.to_u64()].con_texturas()
         for k in 0..malla.n_triangulos() {
@@ -155,11 +173,16 @@ priv fn escribe_luces(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32>)
             let b = malla.indices[k * 3 + 1].to_u64()
             let c = malla.indices[k * 3 + 2].to_u64()
             let p = o.transform_point3(malla.punto(a))
+            let q = o.transform_point3(malla.punto(b))
+            let s = o.transform_point3(malla.punto(c))
+            menor = menor.min(p).min(q).min(s)
+            mayor = mayor.max(p).max(q).max(s)
             let prob = fuerza[i].to_f64() / suma
             acum += prob
+            dentro += fuerza[i].to_f64()
             z.vec3(p)
-            z.vec3(o.transform_point3(malla.punto(b)).sub(p))
-            z.vec3(o.transform_point3(malla.punto(c)).sub(p))
+            z.vec3(q.sub(p))
+            z.vec3(s.sub(p))
             for v in [a, b, c] {
                 if con_mapas {
                     let uv = malla.coordenadas(v)
@@ -176,8 +199,25 @@ priv fn escribe_luces(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32>)
                   else if con_mapas { material | 0x80000000 } else { material })
             z.f32(prob.to_f32())
             i += 1
-            z.f32(if i == n { 2.0 } else { acum.to_f32() })
+            z.f32(if con_grupos { if i == primero + malla.n_triangulos() || del_objeto <= 0.0 { 2.0 } else { (dentro / del_objeto).to_f32() } } else if i == n { 2.0 } else { acum.to_f32() })
         }
+        if i > primero {
+            grupos.push(GrupoLuz {
+                centro: menor.add(mayor).scale(0.5), radio: mayor.sub(menor).length() * 0.5, masa: (acum - antes).to_f32()
+                antes: antes.to_f32(), primero: primero.to_u32(), cuantos: (i - primero).to_u32()
+            })
+        }
+    }
+    for k in 0..(if con_grupos { grupos.len() + 1 } else { 1u64 }) {
+        // Una fila como las de los triángulos: p, e1, e2, tres pares, material, prob, acum.
+        let g = if k == 0 { GrupoLuz { centro: math.Vec3.ZERO, radio: 0.0, masa: 0.0, antes: 0.0, primero: if con_grupos { grupos.len().to_u32() } else { 0u32 }, cuantos: 0 } } else { grupos[k - 1] }
+        z.vec3(g.centro)
+        z.vec3(math.Vec3.new(g.radio, g.masa, g.antes))
+        z.vec3(math.Vec3.new(g.cuantos.to_f32(), 0.0, 0.0))
+        for _ in 0..6 { z.f32(0.0) }
+        z.u32(g.primero)
+        z.f32(0.0)
+        z.f32(0.0)
     }
     n.to_u32()
 }
@@ -225,7 +265,7 @@ priv fn escribe_instante(mut r: Render, e: Escena, fotograma: u32, trozo: u32, t
         fail motor.gpu.Error { donde: "activa la bruma antes de Render.nuevo", codigo: 0 }
     }
     let inicio: Vec<i32> = []
-    let zl = motor.nativo.Zona { base: base + r.r.luces, uso: 0, tam: MAX_LUCES * 72 }
+    let zl = motor.nativo.Zona { base: base + r.r.luces, uso: 0, tam: (MAX_LUCES + FILAS_GRUPOS_LUZ) * 72 }
     let n_luces = escribe_luces(mut zl, e, mut inicio)
     let zq = motor.nativo.Zona { base: base + TAM_TOMA, uso: 0, tam: r.r.vk - TAM_TOMA }
     let n_faroles = if (r.r.opciones & FAROLES) != 0 { escribe_faroles(mut zq, e, mut inicio) } else { 0u32 }
@@ -360,6 +400,8 @@ priv fn escribe_instante(mut r: Render, e: Escena, fotograma: u32, trozo: u32, t
     z.u32(r.a.reparto)
     z.f32(0.18 / std.f32.max(e.revelado.exposicion, 0.0001))
     z.f32(r.a.fallo)
-    assert z.uso == 320
+    z.f32(c.desvio_x)
+    z.f32(c.desvio_y)
+    assert z.uso == 328
     n_luces
 }

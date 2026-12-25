@@ -1073,7 +1073,11 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
         const double nearPlane = projection[3][3] == 0.0 && projection[2][2] != 1.0 ? projection[3][2] / (projection[2][2] - 1.0) : 0.0;
         const double metres = std::max(0.0, nearPlane) * _toEngine.TransformDir(GfVec3d(1.0, 0.0, 0.0)).GetLength();
         if (!_Check(retina_set_camera(_engine, e, 3, t, 3, float(roll), float(fov), 0.0f, 0.0f), "retina_set_camera") ||
-            !_Check(retina_set_near(_engine, float(metres)), "retina_set_near")) {
+            !_Check(retina_set_near(_engine, float(metres)), "retina_set_near") ||
+            // An off-centre frustum: the aperture offsets of a UsdGeomCamera.
+            !_Check(retina_set_lens_shift(_engine, projection[0][0] != 0.0 ? float(projection[2][0] / projection[0][0]) : 0.0f,
+                                          projection[1][1] != 0.0 ? float(projection[2][1] / projection[1][1]) : 0.0f),
+                    "retina_set_lens_shift")) {
             _broken = true;
             return;
         }

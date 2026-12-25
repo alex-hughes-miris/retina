@@ -48,8 +48,12 @@ priv struct ImagenGpu {
 priv struct Reparto { vk: u64, insts: u64, mats: u64, luces: u64, huesos: u64, formas: u64, humos: u64, total: u64, opciones: u32 }
 
 const MAX_LUCES: u64 = 65_536
+/// Objetos que dan luz entre los que el trazador elige según lo cerca que estén. Con más, elige solo por su fuerza.
+const MAX_GRUPOS_LUZ: u64 = 32
+/// Filas de la lista de luces que siguen a los triángulos: una de cabecera y una por grupo.
+const FILAS_GRUPOS_LUZ: u64 = 33
 
-priv const TAM_TOMA: u64 = 320
+priv const TAM_TOMA: u64 = 328
 
 priv fn mult(n: u64, m: u64) -> u64 { (n + m - 1) / m * m }
 
@@ -170,7 +174,7 @@ from { prepara } needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fail
     let formas = mult(huesos + n_huesos.to_u64() * 48, 64)
     let humos = mult(formas + n_pesos.to_u64() * 4 + 16, 64)
     let luces = mult(humos + e.humos.len() * 96, 64)
-    let total = mult(luces + MAX_LUCES * 72, 64)
+    let total = mult(luces + (MAX_LUCES + FILAS_GRUPOS_LUZ) * 72, 64)
     let r = Reparto { vk, insts, mats, luces, huesos, formas, humos, total, opciones }
     let panorama: u64 = if e.panorama.pixeles.len() > 0 { sube(mut g, nada_f, e.panorama.pixeles)?.dir } else { 0 }
     let subida = g.bufer(total, .Subida)?

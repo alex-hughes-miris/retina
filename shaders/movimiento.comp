@@ -15,7 +15,7 @@ vec3 coloca(Postura m, vec3 p) { vec4 q = vec4(p, 1.); return vec3(dot(m.a, q), 
 
 void main() {
   T_ = Toma(pc.toma); uvec2 px = gl_GlobalInvocationID.xy; if (any(greaterThanEqual(px, T_.res))) return;
-  vec2 r = vec2(T_.res), forma = vec2(r.x / r.y, -1.), c = vec2(px) + .5, s = (2. * c / r - 1.) * forma * T_.tan_fov;
+  vec2 r = vec2(T_.res), forma = vec2(r.x / r.y, -1.), c = vec2(px) + .5, s = (2. * c / r - 1.) * forma * T_.tan_fov + T_.desvio;
   vec3 d = normalize(T_.cam_x * s.x + T_.cam_y * s.y + T_.cam_z);
   rayQueryEXT q;
   uint flags = CON_ALFA ? 0u : gl_RayFlagsOpaqueEXT;
@@ -73,7 +73,7 @@ void main() {
   for (int l = 0; l < 2; l++) {
     CamaraG m = Camaras(pc.posturas).d[l]; vec3 v = hay ? p[l] - m.ojo : d; float h = dot(v, m.z);
     // detrás de la cámara no hay sitio que valga: se manda fuera de la imagen
-    paso[l] = h > 1e-6 ? clamp((vec2(dot(v, m.x), dot(v, m.y)) / (h * m.tan_fov) / forma + 1.) * .5 * r - c, -3e4, 3e4) : vec2(3e4);
+    paso[l] = h > 1e-6 ? clamp(((vec2(dot(v, m.x), dot(v, m.y)) / h - T_.desvio) / m.tan_fov / forma + 1.) * .5 * r - c, -3e4, 3e4) : vec2(3e4);
     lejos[l] = hay ? clamp(h, 0., 5e4) : 6e4;
   }
   Pasos(en_pasos(pc.sale, T_.res)).d[px.y * T_.res.x + px.x] = Paso(packHalf2x16(paso[0]), packHalf2x16(paso[1]), packHalf2x16(lejos), (packHalf2x16(vec2(z, 0.)) & 0xFFFFu) | (quien << 16), packHalf2x16(giro));

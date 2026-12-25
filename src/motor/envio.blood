@@ -29,7 +29,7 @@ priv fn dobla_malla(mut r: Render, e: Escena, i: u64, huesos: u64, formas: u64, 
 priv fn envia_instante(mut r: Render, e: Escena, trozo: u32, n_luces: u32, hueco: Option<u64>, que: Que, crudo: Option<u64>)
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     if trozo == 0 { r.g.empieza()? } else { r.g.empieza_tras()? }
-    let copia_tam = mult(r.r.luces + n_luces.to_u64() * 72, 16)
+    let copia_tam = mult(r.r.luces + (if n_luces == 0 { 0u64 } else { n_luces.to_u64() + FILAS_GRUPOS_LUZ }) * 72, 16)
     r.g.copia(r.subida, r.escena, copia_tam)
     r.g.barrera()
     let taller = mult(r.taller.dir, 256)

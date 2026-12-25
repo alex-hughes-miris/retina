@@ -126,7 +126,7 @@ vec3 camino(vec3 o, vec3 d, out vec3 alb, out vec3 nor) {
       float w = 1.;
       if (pdf > 0. && g.luz >= 0) {
         Luz l = Luces(T_.luces).d[g.luz]; vec3 x = g.p - ori; float area = .5 * length(cross(l.e1, l.e2));
-        float pl = l.prob * dot(x, x) / max(area * abs(dot(g.ng, d)), 1e-12); w = pdf * pdf / (pdf * pdf + pl * pl);
+        float pl = l.prob * reparto_luz(ori, uint(g.luz)) * dot(x, x) / max(area * abs(dot(g.ng, d)), 1e-12); w = pdf * pdf / (pdf * pdf + pl * pl);
       }
       // la cámara puede ver la fuente más suave de lo que alumbra, para que no salga quemada
       vec3 c = T * s.emision * w * (reb == 0u && pdf < 0. ? s.vista : 1.); if (reb > 0u) c *= min(1., T_.tope / max(lum(c), 1e-6)); L += c;
@@ -190,7 +190,7 @@ bool ve_cristal(uvec2 px) {
   for (int i = 0; i < 3; i++) {
     vec2 u = fract(vec2(.5) + float(3u * T_.trozo + uint(i)) * vec2(.7548777, .5698403)); float g = 2. * PI * u.x;
     vec2 f = vec2(px) + .5 + (i == 0 ? vec2(0.) : (i == 1 ? 2. : -2.) * vec2(cos(g), sin(g)));
-    vec2 s = (2. * f / vec2(T_.res) - 1.) * vec2(float(T_.res.x) / float(T_.res.y), -1.) * T_.tan_fov;
+    vec2 s = (2. * f / vec2(T_.res) - 1.) * vec2(float(T_.res.x) / float(T_.res.y), -1.) * T_.tan_fov + T_.desvio;
     float a = 2. * PI * u.y, r = sqrt(u.x) * T_.lente; vec3 w = r * (cos(a) * T_.cam_x + sin(a) * T_.cam_y), d = (T_.cam_x * s.x + T_.cam_y * s.y + T_.cam_z) * T_.foco - w;
     rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(T_.acel), gl_RayFlagsOpaqueEXT, TODO, T_.cam + w, T_.cerca / dot(normalize(d), T_.cam_z), normalize(d), 1e6); while (rayQueryProceedEXT(q)) {}
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) continue;
@@ -207,7 +207,7 @@ void main() {
   T_ = Toma(pc.toma); uvec2 px = PIXEL + pc.desde; if (any(greaterThanEqual(px, T_.res))) return;
   uint k = px.y * T_.res.x + px.x; vec3 C = vec3(0.), A = vec3(0.), N = vec3(0.);
   vec2 forma = vec2(float(T_.res.x) / float(T_.res.y), -1.) * T_.tan_fov; uint n_f = 0u, resto = 0u, cuales[MAX_FAROLES_PIXEL];
-  if (CON_FAROLES) n_f = faroles_del_pixel((2. * (vec2(px) + .5) / vec2(T_.res) - 1.) * forma, 2. * T_.tan_fov / float(T_.res.y), cuales, resto);
+  if (CON_FAROLES) n_f = faroles_del_pixel((2. * (vec2(px) + .5) / vec2(T_.res) - 1.) * forma + T_.desvio, 2. * T_.tan_fov / float(T_.res.y), cuales, resto);
   uint veces = T_.cristal > 1u && ve_cristal(px) ? T_.cristal : 1u, tope = max(T_.cristal, 1u); Vec3s D = Vec3s(T_.color + 36ul * uint64_t(T_.res.x) * uint64_t(T_.res.y));
   // Reparto: tras los primeros instantes, cada píxel pide tantas muestras como ruido lleva visto. El plano donde luego escribe el
   // limpiador guarda mientras tanto cuánto se apartan unos instantes de otros, medido en lo que se nota ya revelado.
@@ -218,7 +218,7 @@ void main() {
     g_i = T_.muestra + m; if (m >= T_.muestras) g_i += (T_.n_trozos - 1u) * T_.muestras + T_.muestra * (tope - 2u); g_sem = mezcla(mezcla(px.x, px.y), T_.semilla); g_dim = 0u; g_pcg = mezcla(g_sem, g_i);
     vec2 u = azar2(), l = azar2();
     float r = .42 * sqrt(-2. * log(1. - u.x)); vec2 f = vec2(px) + .5 + r * vec2(cos(2. * PI * u.y), sin(2. * PI * u.y));
-    vec2 s = (2. * f / vec2(T_.res) - 1.) * vec2(float(T_.res.x) / float(T_.res.y), -1.) * T_.tan_fov;
+    vec2 s = (2. * f / vec2(T_.res) - 1.) * vec2(float(T_.res.x) / float(T_.res.y), -1.) * T_.tan_fov + T_.desvio;
     vec3 d = T_.cam_x * s.x + T_.cam_y * s.y + T_.cam_z, o = T_.cam;
     if (T_.lente > 0.) { float a = 2. * PI * l.y, q = sqrt(l.x) * T_.lente; vec3 w = q * (cos(a) * T_.cam_x + sin(a) * T_.cam_y); o += w; d = d * T_.foco - w; }
     g_subpixel = f - (vec2(px) + .5);
