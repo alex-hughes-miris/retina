@@ -56,6 +56,9 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
 - UsdPreviewSurface: diffuseColor, emissiveColor, roughness, metallic, opacity and normal as values or as
   UsdUVTexture files (channel, scale, bias, sourceColorSpace; 8-bit, 16-bit and float files), opacityThreshold,
   ior, clearcoat. Meshes without a material use `displayColor`, or 0.8 grey as in hdCycles.
+  A texture with no `sourceColorSpace` on roughness, metallic or opacity is decoded as sRGB when its file is
+  8-bit RGB, as UsdUVTexture's `auto` says. A normal map is always read as 2 x - 1, also when the asset leaves out
+  scale and bias; hdCycles reads those literally and tilts every normal.
 - The camera's near clipping plane: nothing nearer is seen, so a camera can stand behind a wall.
   Aperture offsets (lens shift).
 - Rect, sphere, disk and cylinder lights (size, intensity, exposure, normalize, colour temperature, any

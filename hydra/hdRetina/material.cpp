@@ -28,6 +28,7 @@ TF_DEFINE_PRIVATE_TOKENS(
     (bias)
     (sourceColorSpace)
     (raw)
+    (sRGB)
     (st)
     (UsdTransform2d)
     (varname)
@@ -105,6 +106,7 @@ HdRetinaTexture Wired(HdMaterialNetwork2 const &network, HdMaterialNode2 const &
     auto space = node.parameters.find(_tokens->sourceColorSpace);
     if (space != node.parameters.end() && space->second.IsHolding<TfToken>()) {
         out.raw = space->second.UncheckedGet<TfToken>() == _tokens->raw;
+        out.srgb = space->second.UncheckedGet<TfToken>() == _tokens->sRGB;
     }
     auto st = node.inputConnections.find(_tokens->st);
     if (st != node.inputConnections.end() && !st->second.empty()) {
@@ -134,7 +136,7 @@ HdRetinaTexture Wired(HdMaterialNetwork2 const &network, HdMaterialNode2 const &
 std::string HdRetinaTexture::Key() const
 {
     return TfStringPrintf("%s|%d|%g,%g,%g,%g|%g,%g,%g,%g|%d", file.c_str(), channel, scale[0], scale[1], scale[2], scale[3], bias[0],
-                          bias[1], bias[2], bias[3], int(raw));
+                          bias[1], bias[2], bias[3], int(raw) + 2 * int(srgb));
 }
 
 void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *renderParam, HdDirtyBits *dirtyBits)

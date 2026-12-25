@@ -214,6 +214,8 @@ void SurfaceToFloats(HdRetinaSurface const &s, SurfaceImages const &images, floa
 struct Loaded {
     int width = 0, height = 0;
     bool linear = false;
+    /// What sourceColorSpace auto makes of the file: sRGB when it has 8 bits and three or four channels.
+    bool srgb = false;
     std::vector<uint8_t> rgba;
 
     bool Empty() const { return rgba.empty(); }
@@ -314,6 +316,7 @@ Loaded LoadImage(std::string const &path)
         }
     };
     out.linear = type == HioTypeHalfFloat || type == HioTypeFloat;
+    out.srgb = type == HioTypeUnsignedByte && channels >= 3;
     out.rgba.resize(count * 4);
     for (size_t i = 0; i < count; ++i) {
         uint8_t *to = &out.rgba[i * 4];
@@ -425,10 +428,16 @@ struct ImageShelf {
 };
 
 /// One number of a texture as the surface reads it: the chosen channel, scaled and biased.
-float Number(HdRetinaTexture const &t, const uint8_t *texel)
+/// One number of a picture for a material input that is not a colour. UsdUVTexture decodes sRGB for these as
+/// well when the texture says so, or says nothing and the file is 8 bits of RGB; alpha is never encoded.
+float Number(HdRetinaTexture const &t, Loaded const &file, const uint8_t *texel)
 {
     const int c = t.channel < 0 ? 0 : t.channel;
-    return std::clamp(float(texel[c]) / 255.0f * t.scale[c] + t.bias[c], 0.0f, 1.0f);
+    float stored = float(texel[c]) / 255.0f;
+    if (c < 3 && !t.raw && (t.srgb || file.srgb)) {
+        stored = ToLinear(stored);
+    }
+    return std::clamp(stored * t.scale[c] + t.bias[c], 0.0f, 1.0f);
 }
 
 /// Colour picture for the base or the emission: sRGB bytes. Sets `baked` when scale and bias went into the pixels.
@@ -591,7 +600,7 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                 for (int y = 0; y < h; ++y) {
                     for (int x = 0; x < w; ++x) {
                         uint8_t &a = pixels[(size_t(y) * w + x) * 4 + 3];
-                        a = alpha ? ToByte(Number(s.opacityTexture, alpha->At(x, y, w, h))) : 255;
+                        a = alpha ? ToByte(Number(s.opacityTexture, *alpha, alpha->At(x, y, w, h))) : 255;
                         seeThrough = seeThrough || a < 254;
                     }
                 }
@@ -642,10 +651,10 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                     for (int x = 0; x < w; ++x) {
                         uint8_t *to = &pixels[(size_t(y) * w + x) * 4];
                         if (rough) {
-                            to[1] = ToByte(Number(s.roughnessTexture, rough->At(x, y, w, h)));
+                            to[1] = ToByte(Number(s.roughnessTexture, *rough, rough->At(x, y, w, h)));
                         }
                         if (metal) {
-                            to[2] = ToByte(Number(s.metallicTexture, metal->At(x, y, w, h)));
+                            to[2] = ToByte(Number(s.metallicTexture, *metal, metal->At(x, y, w, h)));
                         }
                     }
                 }

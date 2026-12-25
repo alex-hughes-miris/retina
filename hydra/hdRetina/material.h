@@ -20,6 +20,8 @@ struct HdRetinaTexture {
     GfVec4f bias{0.0f};
     /// True when the file says its numbers are data, not sRGB colour.
     bool raw = false;
+    /// True when it says they are sRGB. With neither, the file decides (sourceColorSpace auto).
+    bool srgb = false;
     /// Texture coordinate set its reader names; empty when it names none.
     std::string stName;
 
