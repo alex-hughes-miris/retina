@@ -1,0 +1,9 @@
+# u v r g b tolerance (sRGB, 480x360, 64 passes, camera /World/cam)
+0.50 0.27 1.00 1.00 1.00 0.08   wall lit by the disk light that floats in front of it, unseen
+0.20 0.62 0.90 0.83 0.77 0.08   floor under the rect light
+0.86 0.51 0.98 0.86 0.97 0.08   floor next to the cylinder light
+0.50 0.90 0.32 0.31 0.30 0.08   floor far from the lamps
+0.10 0.20 0.16 0.17 0.19 0.08   the dome light, left of the wall
+prim 0.50 0.27 /World/wall
+prim 0.20 0.62 /World/floor
+prim 0.50 0.03 -

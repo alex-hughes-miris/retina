@@ -60,6 +60,120 @@ struct SurfaceImages {
     bool alpha = false;
 };
 
+/// The mesh of a lamp in the light's own space, facing the way UsdLux says it shines. Curved lamps are made a
+/// little larger than their size, so that the flat faces have the area of the true surface.
+struct LampMesh {
+    std::vector<float> points, normals;
+    std::vector<uint32_t> indices;
+    double area = 0.0;
+
+    uint32_t Add(GfVec3d const &p, GfVec3d const &n)
+    {
+        for (int i = 0; i < 3; ++i) {
+            points.push_back(float(p[i]));
+            normals.push_back(float(n[i]));
+        }
+        return uint32_t(points.size() / 3 - 1);
+    }
+    /// Counter-clockwise seen from the side the normals point to.
+    void Triangle(uint32_t a, uint32_t b, uint32_t c)
+    {
+        GfVec3d p[3];
+        const uint32_t at[3] = {a, b, c};
+        for (int i = 0; i < 3; ++i) {
+            p[i] = GfVec3d(points[at[i] * 3], points[at[i] * 3 + 1], points[at[i] * 3 + 2]);
+        }
+        const GfVec3d face = GfCross(p[1] - p[0], p[2] - p[0]);
+        const GfVec3d n(normals[a * 3], normals[a * 3 + 1], normals[a * 3 + 2]);
+        if (face.GetLength() <= 0.0) {
+            return;
+        }
+        const bool flip = GfDot(face, n) < 0.0;
+        indices.push_back(a);
+        indices.push_back(flip ? c : b);
+        indices.push_back(flip ? b : c);
+    }
+};
+
+/// The area of the lamp as it stands in the stage, to share a normalized light's brightness over it.
+double LampArea(LampMesh const &mesh, GfMatrix4d const &m)
+{
+    double area = 0.0;
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        GfVec3d p[3];
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t at = mesh.indices[i + k] * 3;
+            p[k] = m.Transform(GfVec3d(mesh.points[at], mesh.points[at + 1], mesh.points[at + 2]));
+        }
+        area += 0.5 * GfCross(p[1] - p[0], p[2] - p[0]).GetLength();
+    }
+    return area;
+}
+
+LampMesh MakeLamp(HdRetinaLight const &light)
+{
+    LampMesh mesh;
+    const GfVec3d front(0.0, 0.0, -1.0);
+    if (light.type == HdPrimTypeTokens->rectLight) {
+        const double w = 0.5 * light.width, h = 0.5 * light.height;
+        const uint32_t a = mesh.Add(GfVec3d(-w, -h, 0), front), b = mesh.Add(GfVec3d(w, -h, 0), front);
+        const uint32_t c = mesh.Add(GfVec3d(w, h, 0), front), d = mesh.Add(GfVec3d(-w, h, 0), front);
+        mesh.Triangle(a, b, c);
+        mesh.Triangle(a, c, d);
+    } else if (light.type == HdPrimTypeTokens->diskLight) {
+        const int sides = 48;
+        const double r = light.size * std::sqrt(M_PI / (0.5 * sides * std::sin(2.0 * M_PI / sides)));
+        const uint32_t centre = mesh.Add(GfVec3d(0.0), front);
+        for (int i = 0; i < sides; ++i) {
+            const double a = 2.0 * M_PI * i / sides;
+            mesh.Add(GfVec3d(r * std::cos(a), r * std::sin(a), 0), front);
+        }
+        for (int i = 0; i < sides; ++i) {
+            mesh.Triangle(centre, centre + 1 + i, centre + 1 + (i + 1) % sides);
+        }
+    } else if (light.type == HdPrimTypeTokens->cylinderLight) {
+        // A tube along X without caps.
+        const int sides = 24;
+        const double r = light.size * (M_PI / sides) / std::sin(M_PI / sides), half = 0.5 * light.length;
+        for (int i = 0; i < sides; ++i) {
+            const double a = 2.0 * M_PI * i / sides;
+            const GfVec3d n(0, std::cos(a), std::sin(a));
+            mesh.Add(GfVec3d(-half, r * n[1], r * n[2]), n);
+            mesh.Add(GfVec3d(half, r * n[1], r * n[2]), n);
+        }
+        for (int i = 0; i < sides; ++i) {
+            const uint32_t a = 2 * i, b = 2 * ((i + 1) % sides);
+            mesh.Triangle(a, a + 1, b + 1);
+            mesh.Triangle(a, b + 1, b);
+        }
+    } else {
+        const int rings = 16, sides = 32;
+        for (int j = 0; j <= rings; ++j) {
+            const double v = M_PI * j / rings;
+            for (int i = 0; i < sides; ++i) {
+                const double a = 2.0 * M_PI * i / sides;
+                const GfVec3d n(std::sin(v) * std::cos(a), std::cos(v), std::sin(v) * std::sin(a));
+                mesh.Add(n * double(light.size), n);
+            }
+        }
+        for (int j = 0; j < rings; ++j) {
+            for (int i = 0; i < sides; ++i) {
+                const uint32_t a = j * sides + i, b = j * sides + (i + 1) % sides;
+                mesh.Triangle(a, b, b + sides);
+                mesh.Triangle(a, b + sides, a + sides);
+            }
+        }
+        const double flat = LampArea(mesh, GfMatrix4d(1.0)), round = 4.0 * M_PI * double(light.size) * double(light.size);
+        if (flat > 0.0) {
+            const float grow = float(std::sqrt(round / flat));
+            for (float &x : mesh.points) {
+                x *= grow;
+            }
+        }
+    }
+    return mesh;
+}
+
 void SurfaceToFloats(HdRetinaSurface const &s, SurfaceImages const &images, float m[RETINA_MATERIAL_FLOATS])
 {
     for (size_t i = 0; i < RETINA_MATERIAL_FLOATS; ++i) {
@@ -634,6 +748,62 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         _objectFaces.push_back(&mesh->triangleFaces);
         ++objects;
     }
+    // Lamps: rect, disk, sphere and cylinder lights are meshes that only give light.
+    auto bright = [](const HdRetinaLight *l) { return 0.2126f * l->light[0] + 0.7152f * l->light[1] + 0.0722f * l->light[2]; };
+    for (HdRetinaLight *light : _param->lights) {
+        if (!light->visible || !light->IsLamp() || bright(light) <= 0.0f) {
+            continue;
+        }
+        if ((light->type == HdPrimTypeTokens->rectLight && std::min(light->width, light->height) <= 0.0f) ||
+            (light->type != HdPrimTypeTokens->rectLight && light->size <= 0.0f) ||
+            (light->type == HdPrimTypeTokens->cylinderLight && light->length <= 0.0f)) {
+            TF_WARN("hdRetina: %s has no size and is not drawn", light->GetId().GetText());
+            continue;
+        }
+        if (light->shaped) {
+            TF_WARN("hdRetina: the cone, focus and IES profile of %s are not drawn; it shines evenly", light->GetId().GetText());
+        }
+        const LampMesh lamp = MakeLamp(*light);
+        const GfMatrix4d m = light->transform * _toEngine;
+        GfVec3f glow = light->light;
+        if (light->normalize) {
+            // The brightness is for the whole lamp, whatever its size: one unit of area gives `light`.
+            const double area = LampArea(lamp, light->transform);
+            if (area <= 0.0) {
+                continue;
+            }
+            glow /= float(area);
+        }
+        float values[RETINA_MATERIAL_FLOATS];
+        for (size_t i = 0; i < RETINA_MATERIAL_FLOATS; ++i) {
+            values[i] = 0.0f;
+        }
+        values[3] = 1.0f;
+        values[4] = glow[0];
+        values[5] = glow[1];
+        values[6] = glow[2];
+        values[13] = 1.5f;
+        values[14] = 1.0f;
+        values[28] = 1.0f;
+        values[29] = 1.0f;
+        uint32_t material = 0;
+        uint64_t meshId = 0, objectId = 0;
+        float t[12];
+        for (int row = 0; row < 4; ++row) {
+            for (int c = 0; c < 3; ++c) {
+                t[row * 3 + c] = float(m[row][c]);
+            }
+        }
+        if (!_Check(retina_add_material(_engine, values, RETINA_MATERIAL_FLOATS, &material), "retina_add_material") ||
+            !_Check(retina_add_mesh(_engine, lamp.points.data(), lamp.points.size(), lamp.normals.data(), lamp.normals.size(), nullptr, 0,
+                                    lamp.indices.data(), lamp.indices.size(), nullptr, 0, &meshId),
+                    light->GetId().GetText()) ||
+            !_Check(retina_add_object(_engine, meshId, material, t, 12, &objectId), "retina_add_object")) {
+            return false;
+        }
+        _objectPrimIds.push_back(-1);
+        _objectFaces.push_back(nullptr);
+    }
     if (objects == 0) {
         // Nothing to draw: leave the buffers at their clear value.
         _Close();
@@ -652,10 +822,13 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         anyLight = true;
         if (light->type == HdPrimTypeTokens->domeLight) {
             dome += light->light;
-        } else if (!sun) {
+        } else if (light->type == HdPrimTypeTokens->distantLight && (!sun || bright(light) > bright(sun))) {
             sun = light;
-        } else {
-            TF_WARN("hdRetina: only one distant light is drawn; %s is ignored", light->GetId().GetText());
+        }
+    }
+    for (HdRetinaLight *light : _param->lights) {
+        if (light->visible && light->type == HdPrimTypeTokens->distantLight && light != sun && bright(light) > 0.0f) {
+            TF_WARN("hdRetina: only the brightest distant light is drawn; %s is ignored", light->GetId().GetText());
         }
     }
     // A dome with a picture: the engine wants it as it sees the sky, so every pixel of the engine's panorama
@@ -809,8 +982,9 @@ void HdRetinaRenderPass::_WriteFirstHit(HdRetinaRenderBuffer *depth, HdRetinaRen
         for (size_t i = 0; i < count; ++i) {
             ids[i] = -1;
             if (objects[i] < _objectFaces.size()) {
-                std::vector<int> const &faces = *_objectFaces[objects[i]];
-                ids[i] = triangles[i] < faces.size() ? faces[triangles[i]] : int32_t(triangles[i]);
+                if (std::vector<int> const *faces = _objectFaces[objects[i]]) {
+                    ids[i] = triangles[i] < faces->size() ? (*faces)[triangles[i]] : int32_t(triangles[i]);
+                }
             }
         }
         elementId->WriteInt(ids.data(), _width, _height);

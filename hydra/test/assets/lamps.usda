@@ -1,0 +1,188 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    doc = "Rect, sphere, disk and cylinder lights over a floor: none of them is seen by the camera, all of them light the scene."
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "cam"
+    {
+        float2 clippingRange = (0.05, 500)
+        float focalLength = 24
+        float horizontalAperture = 36
+        float verticalAperture = 27
+        float xformOp:rotateX = -12
+        double3 xformOp:translate = (0, 2.6, 8.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+
+    def Mesh "floor" (
+        apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel material:binding = </World/Looks/grey>
+        point3f[] points = [(-8, 0, 6), (8, 0, 6), (8, 0, -6), (-8, 0, -6)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def Mesh "wall" (
+        apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel material:binding = </World/Looks/grey>
+        point3f[] points = [(-8, 0, -6), (8, 0, -6), (8, 6, -6), (-8, 6, -6)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def Sphere "matte" (
+        apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/red>
+        double radius = 0.7
+        double3 xformOp:translate = (-3, 0.7, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Sphere "mirror" (
+        apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/chrome>
+        double radius = 0.9
+        double3 xformOp:translate = (0, 0.9, -1.5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Sphere "gloss" (
+        apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/blue>
+        double radius = 0.7
+        double3 xformOp:translate = (3, 0.7, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "box" (
+        apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Looks/grey>
+        double size = 1
+        float xformOp:rotateY = 30
+        double3 xformOp:translate = (-0.6, 0.5, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+    }
+
+    def RectLight "rect"
+    {
+        color3f inputs:color = (1, 0.85, 0.7)
+        float inputs:height = 0.8
+        float inputs:intensity = 40
+        float inputs:width = 1.6
+        float xformOp:rotateX = -90
+        double3 xformOp:translate = (-3, 3, 0.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+
+    def SphereLight "bulb"
+    {
+        color3f inputs:color = (0.7, 0.85, 1)
+        float inputs:intensity = 60
+        float inputs:radius = 0.2
+        double3 xformOp:translate = (3.2, 2.2, 1.2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DiskLight "disk"
+    {
+        color3f inputs:color = (0.6, 1, 0.6)
+        float inputs:exposure = 1
+        float inputs:intensity = 25
+        float inputs:radius = 0.5
+        float xformOp:rotateX = -35
+        double3 xformOp:translate = (0, 3.5, -5.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+
+    def CylinderLight "tube"
+    {
+        color3f inputs:color = (1, 0.5, 0.9)
+        float inputs:intensity = 80
+        float inputs:length = 2
+        float inputs:radius = 0.05
+        double3 xformOp:translate = (5.5, 0.6, -3)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DomeLight "sky"
+    {
+        color3f inputs:color = (0.75, 0.85, 1)
+        float inputs:intensity = 0.03
+    }
+
+    def Scope "Looks"
+    {
+        def Material "grey"
+        {
+            token outputs:surface.connect = </World/Looks/grey/s.outputs:surface>
+
+            def Shader "s"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+                float inputs:roughness = 0.7
+                token outputs:surface
+            }
+        }
+
+        def Material "red"
+        {
+            token outputs:surface.connect = </World/Looks/red/s.outputs:surface>
+
+            def Shader "s"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.7, 0.12, 0.1)
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+        }
+
+        def Material "blue"
+        {
+            token outputs:surface.connect = </World/Looks/blue/s.outputs:surface>
+
+            def Shader "s"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.1, 0.2, 0.7)
+                float inputs:roughness = 0.25
+                token outputs:surface
+            }
+        }
+
+        def Material "chrome"
+        {
+            token outputs:surface.connect = </World/Looks/chrome/s.outputs:surface>
+
+            def Shader "s"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.9, 0.9, 0.9)
+                float inputs:metallic = 1
+                float inputs:roughness = 0.05
+                token outputs:surface
+            }
+        }
+    }
+}
+

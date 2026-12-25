@@ -45,7 +45,8 @@ vec3 camino(vec3 o, vec3 d, out vec3 alb, out vec3 nor) {
   for (uint paso_n = 0u; paso_n < 40u; paso_n++) {
     rayQueryEXT q; uint flags = CON_ALFA || CON_CORNEA_MIXTA ? 0u : gl_RayFlagsOpaqueEXT;
     // de los faroles ya se encarga luz_de_farol: aquí solo cuentan en los reflejos y a través de un cristal
-    uint ve = CON_CORNEA && difuso ? 1u : CON_FAROLES && !difuso && !(recto && reb == 0u) ? 0xFFu : TODO;
+    bool camara = recto && reb == 0u;
+    uint ve = (CON_CORNEA && difuso ? 1u : CON_FAROLES && !difuso && !camara ? 0xEFu : TODO) | (camara ? 0u : LAMPARAS);
     rayQueryInitializeEXT(q, accelerationStructureEXT(T_.acel), flags | CARAS, ve, o, 0., d, 1e6);
     while (rayQueryProceedEXT(q)) {
       if (CON_ALFA || CON_CORNEA_MIXTA) {
@@ -120,6 +121,7 @@ vec3 camino(vec3 o, vec3 d, out vec3 alb, out vec3 nor) {
     Golpe g = detalle(q); bool fuera = dot(g.ng, d) < 0.; vec3 ng = fuera ? g.ng : -g.ng; g.ns = dot(g.ns, ng) < 0. ? -g.ns : g.ns;
     bool visto = reb == 0u || !hecho; g_detalle = visto; Sup s = superficie(g, d); g_detalle = false;
     if (CON_FAROLES && g.luz == FAROL) s.emision /= FAROL_MAYOR * FAROL_MAYOR;
+    if ((s.marcas & M_UNA_CARA) != 0u && !fuera) s.emision = vec3(0.);
     if (lum(s.emision) > 0.) {
       float w = 1.;
       if (pdf > 0. && g.luz >= 0) {

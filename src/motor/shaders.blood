@@ -99,7 +99,7 @@ priv fn funciones_de(m: Material) -> u32 {
     if patron == 17 { bits = bits | GRANOS }
     if m.tela.x > 0.0 || m.tela.y > 0.0 || m.tela.z > 0.0 { bits = bits | TELA }
     if (patron >= 1 && patron <= 8) || (m.relieve > 0.0 && patron != 17) { bits = bits | PATRONES_BASE }
-    if m.fino || m.llama || patron == 9 { bits = bits | FINO_LLAMA }
+    if m.fino || m.llama || m.lampara || patron == 9 { bits = bits | FINO_LLAMA }
     if m.mapa_emision.imagen != 0 { bits = bits | EMISION_MAPA }
     bits
 }

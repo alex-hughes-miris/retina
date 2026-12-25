@@ -61,6 +61,7 @@ const TfTokenVector &HdRetinaRenderDelegate::GetSupportedSprimTypes() const
 {
     static const TfTokenVector types = {
         HdPrimTypeTokens->camera, HdPrimTypeTokens->material, HdPrimTypeTokens->distantLight, HdPrimTypeTokens->domeLight,
+        HdPrimTypeTokens->rectLight, HdPrimTypeTokens->diskLight, HdPrimTypeTokens->sphereLight, HdPrimTypeTokens->cylinderLight,
         // Skinned meshes get their points from a computation.
         HdPrimTypeTokens->extComputation,
     };
@@ -135,7 +136,8 @@ HdSprim *HdRetinaRenderDelegate::CreateSprim(TfToken const &typeId, SdfPath cons
         _param->Touch();
         return material;
     }
-    if (typeId == HdPrimTypeTokens->distantLight || typeId == HdPrimTypeTokens->domeLight) {
+    if (typeId == HdPrimTypeTokens->distantLight || typeId == HdPrimTypeTokens->domeLight || typeId == HdPrimTypeTokens->rectLight ||
+        typeId == HdPrimTypeTokens->diskLight || typeId == HdPrimTypeTokens->sphereLight || typeId == HdPrimTypeTokens->cylinderLight) {
         auto *light = new HdRetinaLight(sprimId, typeId);
         _param->lights.insert(light);
         _param->Touch();
@@ -159,7 +161,8 @@ HdSprim *HdRetinaRenderDelegate::CreateFallbackSprim(TfToken const &typeId)
     if (typeId == HdPrimTypeTokens->material) {
         return new HdRetinaMaterial(SdfPath::EmptyPath());
     }
-    if (typeId == HdPrimTypeTokens->distantLight || typeId == HdPrimTypeTokens->domeLight) {
+    if (typeId == HdPrimTypeTokens->distantLight || typeId == HdPrimTypeTokens->domeLight || typeId == HdPrimTypeTokens->rectLight ||
+        typeId == HdPrimTypeTokens->diskLight || typeId == HdPrimTypeTokens->sphereLight || typeId == HdPrimTypeTokens->cylinderLight) {
         return new HdRetinaLight(SdfPath::EmptyPath(), typeId);
     }
     TF_CODING_ERROR("Unknown Sprim type %s", typeId.GetText());

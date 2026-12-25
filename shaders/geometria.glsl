@@ -32,7 +32,8 @@ const bool CON_GRANOS = (OPCIONES & 131072u) != 0u;    // piel de granitos mojad
 const bool CON_FAROLES = (OPCIONES & 65536u) != 0u;   // luces lejanas que se buscan a través de la lente (lente.glsl)
 const int FAROL = -3;   // en Inst.luz
 const float FAROL_MAYOR = 4.;   // lo que se agranda, a igual luz total, para reflejos y cristales. Igual que en instante.blood
-const uint TODO = CON_FAROLES ? 0xF7u : 0xFFu;   // los faroles tienen su propia máscara (8)
+const uint LAMPARAS = 0x10u;   // alumbran y salen en los reflejos, pero ni la cámara las ve ni dan sombra
+const uint TODO = CON_FAROLES ? 0xE7u : 0xEFu;   // los faroles tienen su propia máscara (8)
 const uint CARAS = CON_TUBOS ? gl_RayFlagsCullBackFacingTrianglesEXT : 0u;
 bool g_detalle = false;  // solo lo que ve la cámara lleva el relieve fino; en los rebotes no se distingue
 struct Golpe {

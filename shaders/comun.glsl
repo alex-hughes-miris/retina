@@ -21,6 +21,7 @@ const uint M_LLAMA = 2u;     // brilla y deja pasar los rayos
 const uint M_SIN_SOMBRA = 4u;
 const uint M_MAPAS = 8u;
 const uint M_ALFA = 16u;
+const uint M_UNA_CARA = 32u; // solo brilla por delante
 const uint LUZ_ALFA = 0x40000000u; // el índice de objeto sustituye al de material en estas fuentes
 // Las fuentes que llevan mapas pasan solo las UV interpoladas a superficie().
 const uint MUESTRA_LUZ = 0x80000000u;

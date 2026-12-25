@@ -143,6 +143,11 @@ pub struct Material {
     pub fino: bool = false
     /// Brilla y deja pasar los rayos.
     pub llama: bool = false
+    /// Lámpara de estudio: alumbra y sale en los reflejos, pero la cámara no la ve y los rayos la atraviesan.
+    /// Incluye `llama`.
+    pub lampara: bool = false
+    /// Solo brilla por la cara de delante.
+    pub una_cara: bool = false
     /// Brilla pero no se busca como fuente de luz (luces lejanas del fondo).
     pub adorno: bool = false
     /// Luz pequeña y lejana, con malla `formas.esfera` y escala igual en los tres ejes. La cámara la busca a través de la
@@ -162,7 +167,7 @@ pub struct Material {
 }
 
 pub fn Material.usa_alfa(m: Material) -> bool { m.alfa != .Opaco || m.opacidad < 1.0 }
-pub fn Material.transparente(m: Material) -> bool { m.fino || m.llama || m.sin_sombra || m.usa_alfa() }
+pub fn Material.transparente(m: Material) -> bool { m.fino || m.llama || m.lampara || m.sin_sombra || m.usa_alfa() }
 pub fn Material.con_texturas(m: Material) -> bool {
     m.mapa_base.imagen != 0 || m.mapa_emision.imagen != 0 || m.mapa_metal_rugosidad.imagen != 0 || m.mapa_normal.imagen != 0
 }

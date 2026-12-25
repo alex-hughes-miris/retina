@@ -53,7 +53,7 @@ pub const C_PLANE_NORMAL: u32 = 2
 /// Numbers in a material, in the order retina_add_material and retina_set_material take them.
 /// Image slots hold the id from retina_add_image, or 0 for none.
 @export("RETINA_MATERIAL_FLOATS")
-pub const C_MATERIAL_FLOATS: u64 = 28
+pub const C_MATERIAL_FLOATS: u64 = 30
 
 priv struct Motor {
     e: Escena
@@ -73,9 +73,13 @@ priv fn textura_c(x: f32, n: u64) -> Option<Textura> {
 
 /// base rgb, roughness, emission rgb, metallic | subsurface weight, subsurface radius rgb (m), glass, ior, opacity, alpha mode |
 /// alpha cutoff, coat, coat roughness, sheen rgb, sheen roughness, thin (0/1) | base map, emission map, metal-roughness map,
-/// normal map, normal scale, shadowless (0/1)
+/// normal map | lamp (0/1): gives light and shows in reflections, the camera does not see it and rays pass through it;
+/// one-sided (0/1): glows from its front face only
 priv fn material_c(d: [f32], imagenes: u64) -> Option<Material> {
-    if d.len() != C_MATERIAL_FLOATS { return .None }
+    // Hosts built against the 28 float layout keep working: the last two default to off.
+    if d.len() != C_MATERIAL_FLOATS && d.len() != 28 { return .None }
+    let lampara = d.len() > 28 && d[28] != 0.0
+    let una_cara = d.len() > 29 && d[29] != 0.0
     let alfa: Alfa = if d[15] == 0.0 { .Opaco } else if d[15] == 1.0 { .Mezcla } else if d[15] == 2.0 { .Recorte } else { return .None }
     .Some(Material {
         base: v3_en(d, 0), rugosidad: d[3], emision: v3_en(d, 4), metal: d[7]
@@ -83,6 +87,7 @@ priv fn material_c(d: [f32], imagenes: u64) -> Option<Material> {
         corte: d[16], barniz: d[17], barniz_rugosidad: d[18], tela: v3_en(d, 19), tela_rugosidad: d[22], fino: d[23] != 0.0
         mapa_base: textura_c(d[24], imagenes)?, mapa_emision: textura_c(d[25], imagenes)?
         mapa_metal_rugosidad: textura_c(d[26], imagenes)?, mapa_normal: textura_c(d[27], imagenes)?
+        lampara, una_cara
         // The normal scale and the shadowless flag keep their defaults until a host needs them.
     })
 }

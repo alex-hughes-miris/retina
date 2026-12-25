@@ -28,6 +28,7 @@ not match the `.expect` file next to the stage.
 $WHERE/bin/render_usd hydra/test/assets/cubes.usda cubes.ppm 480 270
 $WHERE/bin/render_usd hydra/test/assets/zup_cm.usda zup.ppm 480 270
 $WHERE/bin/render_usd hydra/test/assets/textured.usda textured.ppm 480 270
+$WHERE/bin/render_usd hydra/test/assets/lamps.usda lamps.ppm 480 360 /World/cam
 ```
 
 On Windows, with the tools where [`entorno.ps1`](../entorno.ps1) looks for them (`.tools\blood`, `.tools\llvm`,
@@ -55,7 +56,10 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
 - UsdPreviewSurface: diffuseColor, emissiveColor, roughness, metallic, opacity and normal as values or as
   UsdUVTexture files (channel, scale, bias, sourceColorSpace; 8-bit, 16-bit and float files), opacityThreshold,
   ior, clearcoat. Meshes without a material use `displayColor`.
-- One distant light (the engine's sun; intensity, exposure, angle and normalize) and dome lights as a sky of
+- Rect, sphere, disk and cylinder lights (size, intensity, exposure, normalize, colour temperature, any
+  transform). As in hdCycles the camera does not see them, mirrors do, they cast no shadow, and rect and disk
+  lights shine from their front only. Within 1 to 3 % of hdCycles' brightness for each type.
+- One distant light (the engine's sun; intensity, exposure, angle and normalize; with several, the brightest) and dome lights as a sky of
   one colour or with a latitude-longitude picture (resampled to at most 2048 x 1024; not importance sampled,
   so a picture with a small bright sun is noisy). With no lights the engine's
   gradient sky lights the stage.
@@ -88,7 +92,8 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
   interactive session leaks. Only the camera changes cheaply.
 - Instancers, curves, points, volumes, subdivision surfaces.
 - Alpha. Depth and ids treat cut-out materials as solid.
-- Rect, sphere, disk and cylinder lights; more than one distant light or one dome light picture.
+- More than one distant light or one dome light picture. Shaping (cone, focus, IES) of a light: it warns and
+  shines evenly. Lights of no size (`treatAsPoint`, radius 0). The `diffuse` and `specular` multipliers.
 - Textures on ior, clearcoat, occlusion or specularColor; the specular workflow; UsdTransform2d and wrap modes
   other than repeat; MaterialX.
 - Depth of field, orthographic cameras, motion blur.

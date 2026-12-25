@@ -73,6 +73,7 @@ Sup superficie(Golpe g, vec3 d) {
 vec3 emision_fuente(uint mat, vec2 uv, vec3 nl, vec3 d) {
   mat &= ~MUESTRA_LUZ;
   Mat m = Mats(T_.mats).d[mat];
+  if ((m.marcas & M_UNA_CARA) != 0u && dot(nl, d) > 0.) return vec3(0.);
   vec3 E = m.emision;
   if (CON_FINO_LLAMA && m.patron == 9u) {
     float v = uv.y, c = abs(dot(nl, d));

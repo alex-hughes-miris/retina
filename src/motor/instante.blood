@@ -18,7 +18,8 @@ priv fn escribe_material(mut z: motor.nativo.Zona, entrada: Material) needs { st
     z.f32(m.relieve)
     z.u32(m.patron.numero())
     z.f32(m.escala)
-    let marcas = (if m.fino { 1u32 } else { 0u32 }) | (if m.llama { 2u32 } else { 0u32 })
+    let marcas = (if m.fino { 1u32 } else { 0u32 }) | (if m.llama || m.lampara { 2u32 } else { 0u32 })
+    if m.una_cara { marcas = marcas | 32 }
     if m.sin_sombra { marcas = marcas | 4 }
     if m.con_texturas() { marcas = marcas | 8 }
     if m.usa_alfa() { marcas = marcas | 16 }
@@ -101,7 +102,7 @@ priv fn escribe_faroles(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32
         let o = e.objetos[i]
         let m = e.materiales[o.material.to_u64()]
         if !m.farol || !o.visible || (n.to_u64() + 1) * 32 > z.tam { continue }
-        if m.usa_alfa() || m.con_texturas() || m.fino || m.llama || m.patron != .Liso || m.translucido > 0.0 || m.cristal > 0.0 { continue }
+        if m.usa_alfa() || m.con_texturas() || m.fino || m.llama || m.lampara || m.patron != .Liso || m.translucido > 0.0 || m.cristal > 0.0 { continue }
         let radio = o.t.x_axis.length()
         let lejos = o.t.translation.sub(c.ojo).dot(frente) - foco
         if lejos <= radio || radio * foco > 0.5 * c.lente * lejos { continue }
@@ -272,10 +273,10 @@ priv fn escribe_instante(mut r: Render, e: Escena, fotograma: u32, trozo: u32, t
         escribe_filas(mut zv, if farol { e.objetos[i].t.mul(math.Transform.from_scale(math.Vec3.splat(FAROL_MAYOR))) } else { e.objetos[i].t })
         // 1 para los rayos normales, 2 para el paseo por la piel y 4 para la
         // córnea que solo ven la cámara y los reflejos o refracciones. 8 para los
-        // faroles, que solo ven los reflejos y las refracciones.
+        // faroles, que solo ven los reflejos y las refracciones. 16 para las lámparas, que la cámara no ve.
         let material = e.materiales[e.objetos[i].material.to_u64()]
         let cornea = malla.mats == 0 && material.sin_sombra && material.cristal > 0.0
-        let vista = if farol { 8u32 } else if cornea { 4u32 } else { 1u32 }
+        let vista = if farol { 8u32 } else if cornea { 4u32 } else if malla.mats == 0 && material.lampara { 16u32 } else { 1u32 }
         let mascara: u32 = if !e.objetos[i].visible { 0 } else if farol { vista } else if g.translucido || material.translucido > 0.0 { vista | 2 } else { vista }
         zv.u32(i.to_u32() | (mascara << 24))
         let transparente = g.transparente || material.transparente()
