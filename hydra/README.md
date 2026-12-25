@@ -112,7 +112,9 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
 - Alpha. Depth and ids treat cut-out materials as solid.
 - More than one distant light or one dome light picture. Shaping (cone, focus, IES) of a light: it warns and
   shines evenly. Lights of no size (`treatAsPoint`, radius 0). The `diffuse` and `specular` multipliers.
-- Textures on ior, clearcoat, occlusion or specularColor; the specular workflow; UsdTransform2d and wrap modes
+- Textures on clearcoat, occlusion or specularColor. A texture on ior is folded into the metal and base colour
+  pictures as a share of white mirror (the engine has one ior for a material): exact at the material's own ior and
+  at 0, approximate between. The specular workflow; UsdTransform2d and wrap modes
   other than repeat; MaterialX.
 - Depth of field, orthographic cameras, motion blur.
 - The denoiser (it needs OIDN with CUDA; the delegate keeps it off).

@@ -44,7 +44,7 @@ struct HdRetinaSurface {
     float normalScale = 1.0f;
     /// Name of the texture coordinate set the textures read, when a reader names one.
     std::string stName;
-    HdRetinaTexture diffuseTexture, emissiveTexture, roughnessTexture, metallicTexture, opacityTexture, normalTexture;
+    HdRetinaTexture diffuseTexture, emissiveTexture, roughnessTexture, metallicTexture, opacityTexture, normalTexture, iorTexture;
 };
 
 class HdRetinaMaterial final : public HdMaterial {

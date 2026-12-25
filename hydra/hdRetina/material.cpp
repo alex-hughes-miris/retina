@@ -165,8 +165,10 @@ void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *rende
                 surface.metallicTexture = Wired(network, s, _tokens->metallic, GetId());
                 surface.opacityTexture = Wired(network, s, _tokens->opacity, GetId());
                 surface.normalTexture = Wired(network, s, _tokens->normal, GetId());
+                surface.iorTexture = Wired(network, s, _tokens->ior, GetId());
                 for (HdRetinaTexture const *t : {&surface.diffuseTexture, &surface.emissiveTexture, &surface.roughnessTexture,
-                                                 &surface.metallicTexture, &surface.opacityTexture, &surface.normalTexture}) {
+                                                 &surface.metallicTexture, &surface.opacityTexture, &surface.normalTexture,
+                                                 &surface.iorTexture}) {
                     if (surface.stName.empty() && t->Wired()) {
                         surface.stName = t->stName;
                     }

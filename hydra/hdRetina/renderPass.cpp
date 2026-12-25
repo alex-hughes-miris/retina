@@ -56,6 +56,8 @@ std::string ShaderFolder()
 /// What the engine was given for one surface: image ids, and whether the base image carries real transparency.
 struct SurfaceImages {
     uint32_t base = 0, emission = 0, metalRoughness = 0, normal = 0;
+    /// A textured ior went into the metal of the metal and roughness picture.
+    bool shine = false;
     bool baseBaked = false;
     bool emissionBaked = false;
     bool alpha = false;
@@ -191,7 +193,7 @@ void SurfaceToFloats(HdRetinaSurface const &s, SurfaceImages const &images, floa
                                         : GfVec3f(s.emissiveTexture.scale[0], s.emissiveTexture.scale[1], s.emissiveTexture.scale[2]);
     }
     const bool roughMap = images.metalRoughness != 0 && s.roughnessTexture.Wired();
-    const bool metalMap = images.metalRoughness != 0 && s.metallicTexture.Wired();
+    const bool metalMap = images.metalRoughness != 0 && (s.metallicTexture.Wired() || images.shine);
     const float opacity = images.alpha ? 1.0f : s.opacity;
     const bool seeThrough = images.alpha || opacity < 1.0f;
     m[0] = base[0]; m[1] = base[1]; m[2] = base[2];
@@ -464,6 +466,30 @@ void EachRow(int height, Row const &row)
     }, 64);
 }
 
+/// How much of a mirror each byte of an ior texture makes the surface, 0 to 1, beyond what `base` (the
+/// material's constant ior) already reflects. The engine has one ior for a material, so a textured one is
+/// folded into the metal and base colour pictures. An ior below 1 reflects all light past its critical
+/// angle: 1 - ior^2 of what falls on the surface, which is how exporters that write a specular map into
+/// ior get their white trims.
+std::array<float, 256> ShineTable(HdRetinaTexture const &t, Loaded const &file, float base)
+{
+    auto facing = [](float ior) {
+        const float r = (ior - 1.0f) / (ior + 1.0f);
+        return r * r;
+    };
+    const int c = t.channel < 0 ? 0 : t.channel;
+    const bool decode = c < 3 && !t.raw && (t.srgb || file.srgb);
+    const float floor = facing(std::max(base, 1.0f));
+    std::array<float, 256> table;
+    for (int v = 0; v < 256; ++v) {
+        const float stored = float(v) / 255.0f;
+        const float ior = std::max(0.0f, (decode ? ToLinear(stored) : stored) * t.scale[c] + t.bias[c]);
+        const float mirror = ior >= 1.0f ? facing(ior) : 1.0f - ior * ior * (1.0f - facing(ior));
+        table[v] = std::clamp((mirror - floor) / (1.0f - floor), 0.0f, 1.0f);
+    }
+    return table;
+}
+
 /// True when a normal map's scale, bias and colour space are the usual ones: raw numbers, 2 x - 1.
 bool PlainNormals(HdRetinaTexture const &t, Loaded const &file)
 {
@@ -628,7 +654,7 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         for (auto const &entry : _param->materials) {
             HdRetinaSurface const &s = entry.second->surface;
             for (HdRetinaTexture const *t : {&s.diffuseTexture, &s.emissiveTexture, &s.roughnessTexture, &s.metallicTexture,
-                                             &s.opacityTexture, &s.normalTexture}) {
+                                             &s.opacityTexture, &s.normalTexture, &s.iorTexture}) {
                 if (t->Wired()) {
                     wanted.push_back(t->file);
                 }
@@ -659,9 +685,14 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
 
         // Base colour, with the opacity in its alpha when a texture drives it.
         if (s.diffuseTexture.Wired() || s.opacityTexture.Wired()) {
-            const std::string key = "base|" + s.diffuseTexture.Key() + "|" + s.opacityTexture.Key();
-            auto known = shelf.made.find(key);
             Loaded const *colour = s.diffuseTexture.Wired() ? &shelf.File(s.diffuseTexture.file) : nullptr;
+            Loaded const *shine = colour && !colour->Empty() && s.iorTexture.Wired() ? &shelf.File(s.iorTexture.file) : nullptr;
+            if (shine && shine->Empty()) {
+                shine = nullptr;
+            }
+            const std::string key = "base|" + s.diffuseTexture.Key() + "|" + s.opacityTexture.Key() +
+                (shine ? TfStringPrintf("|ior|%s|%s|%g,%g", s.iorTexture.Key().c_str(), s.metallicTexture.Key().c_str(), s.metallic, s.ior) : std::string());
+            auto known = shelf.made.find(key);
             Loaded const *alpha = s.opacityTexture.Wired() ? &shelf.File(s.opacityTexture.file) : nullptr;
             if (colour && colour->Empty()) {
                 colour = nullptr;
@@ -674,6 +705,29 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                 std::vector<uint8_t> pixels;
                 if (colour) {
                     pixels = ColourPicture(s.diffuseTexture, *colour, &images.baseBaked);
+                    if (shine && known == shelf.made.end()) {
+                        // Where a textured ior makes a mirror of a surface that is no metal, the mirror is white.
+                        Loaded const *metal = s.metallicTexture.Wired() ? &shelf.File(s.metallicTexture.file) : nullptr;
+                        if (metal && metal->Empty()) {
+                            metal = nullptr;
+                        }
+                        const std::array<float, 256> mirror = ShineTable(s.iorTexture, *shine, s.ior);
+                        const std::array<uint8_t, 256> metallic = metal ? NumberTable(s.metallicTexture, *metal) : std::array<uint8_t, 256>();
+                        const int shineChannel = std::max(0, s.iorTexture.channel), metalChannel = std::max(0, s.metallicTexture.channel);
+                        EachRow(h, [&](int y) {
+                            for (int x = 0; x < w; ++x) {
+                                const float m = metal ? float(metallic[metal->At(x, y, w, h)[metalChannel]]) / 255.0f : s.metallic;
+                                const float white = mirror[shine->At(x, y, w, h)[shineChannel]] * (1.0f - m);
+                                if (white > 0.0f) {
+                                    uint8_t *to = &pixels[(size_t(y) * w + x) * 4];
+                                    for (int c = 0; c < 3; ++c) {
+                                        const float light = ToLinear(float(to[c]) / 255.0f);
+                                        to[c] = ToByte(ToSrgb(light + (1.0f - light) * white));
+                                    }
+                                }
+                            }
+                        });
+                    }
                 } else {
                     // Only the opacity is textured: a white picture leaves the constant colour as it is.
                     pixels.assign(size_t(w) * h * 4, 255);
@@ -718,8 +772,13 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
             }
         }
         // Roughness in green and metal in blue, as the engine reads them; an input without a texture stays 1 there.
-        if (s.roughnessTexture.Wired() || s.metallicTexture.Wired()) {
-            const std::string key = "mr|" + s.roughnessTexture.Key() + "|" + s.metallicTexture.Key();
+        if (s.roughnessTexture.Wired() || s.metallicTexture.Wired() || s.iorTexture.Wired()) {
+            Loaded const *shine = s.iorTexture.Wired() ? &shelf.File(s.iorTexture.file) : nullptr;
+            if (shine && shine->Empty()) {
+                shine = nullptr;
+            }
+            const std::string key = "mr|" + s.roughnessTexture.Key() + "|" + s.metallicTexture.Key() +
+                (shine ? TfStringPrintf("|ior|%s|%g,%g", s.iorTexture.Key().c_str(), s.metallic, s.ior) : std::string());
             Loaded const *rough = s.roughnessTexture.Wired() ? &shelf.File(s.roughnessTexture.file) : nullptr;
             Loaded const *metal = s.metallicTexture.Wired() ? &shelf.File(s.metallicTexture.file) : nullptr;
             if (rough && rough->Empty()) {
@@ -729,11 +788,14 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                 metal = nullptr;
             }
             auto known = shelf.made.find(key);
+            images.shine = shine != nullptr;
             if (known != shelf.made.end()) {
                 images.metalRoughness = known->second;
-            } else if (rough || metal) {
-                const int w = std::max(rough ? rough->width : 0, metal ? metal->width : 0);
-                const int h = std::max(rough ? rough->height : 0, metal ? metal->height : 0);
+            } else if (rough || metal || shine) {
+                const int w = std::max({rough ? rough->width : 0, metal ? metal->width : 0, shine ? shine->width : 0});
+                const int h = std::max({rough ? rough->height : 0, metal ? metal->height : 0, shine ? shine->height : 0});
+                const std::array<float, 256> mirror = shine ? ShineTable(s.iorTexture, *shine, s.ior) : std::array<float, 256>();
+                const int shineChannel = std::max(0, s.iorTexture.channel);
                 std::vector<uint8_t> pixels(size_t(w) * h * 4, 255);
                 const std::array<uint8_t, 256> roughness = rough ? NumberTable(s.roughnessTexture, *rough) : std::array<uint8_t, 256>();
                 const std::array<uint8_t, 256> metallic = metal ? NumberTable(s.metallicTexture, *metal) : std::array<uint8_t, 256>();
@@ -746,6 +808,11 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                         }
                         if (metal) {
                             to[2] = metallic[metal->At(x, y, w, h)[metalChannel]];
+                        }
+                        if (shine) {
+                            // The picture then holds all of the metal: the constant too, when no texture drives it.
+                            const float m = metal ? float(to[2]) / 255.0f : s.metallic;
+                            to[2] = ToByte(1.0f - (1.0f - m) * (1.0f - mirror[shine->At(x, y, w, h)[shineChannel]]));
                         }
                     }
                 });
