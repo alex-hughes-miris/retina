@@ -57,15 +57,18 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
   UsdUVTexture files (channel, scale, bias, sourceColorSpace; 8-bit, 16-bit and float files), opacityThreshold,
   ior, clearcoat. Meshes without a material use `displayColor`, or 0.8 grey as in hdCycles.
   A texture with no `sourceColorSpace` on roughness, metallic or opacity is decoded as sRGB when its file is
-  8-bit RGB, as UsdUVTexture's `auto` says. A normal map is always read as 2 x - 1, also when the asset leaves out
-  scale and bias; hdCycles reads those literally and tilts every normal.
+  8-bit RGB, as UsdUVTexture's `auto` says. A normal map is always read as raw 2 x - 1, whatever its scale, bias
+  and colour space say. That departs from UsdUVTexture for assets that leave them out (the default is scale 1,
+  bias 0): hdCycles follows the text there and tilts every normal.
 - The camera's near clipping plane: nothing nearer is seen, so a camera can stand behind a wall.
   Aperture offsets (lens shift).
 - Rect, sphere, disk and cylinder lights (size, intensity, exposure, normalize, colour temperature, any
   transform). As in hdCycles the camera does not see them, mirrors do, they cast no shadow, and rect and disk
   lights shine from their front only. Within 1 to 3 % of hdCycles' brightness for each type.
   With 2 to 32 of them each point shares its light samples by power and distance, half of them evenly.
-  hdCycles differs from UsdLux for sphere lights with a scaled transform or a shaping cone; hdRetina follows UsdLux.
+  A sphere light's radius follows its transform's scale, which hdCycles ignores (a light scaled by 0.15 is 45
+  times brighter there), and an authored shaping cone of 180 degrees changes nothing, where hdCycles dims the
+  light about 7 times. Scenes with such lights do not match hdCycles yet.
 - One distant light (the engine's sun; intensity, exposure, angle and normalize; with several, the brightest) and dome lights as a sky of
   one colour or with a latitude-longitude picture (resampled to at most 2048 x 1024; not importance sampled,
   so a picture with a small bright sun is noisy). With no lights the engine's

@@ -402,6 +402,8 @@ priv fn escribe_instante(mut r: Render, e: Escena, fotograma: u32, trozo: u32, t
     z.f32(r.a.fallo)
     z.f32(c.desvio_x)
     z.f32(c.desvio_y)
-    assert z.uso == 328
+    // Relleno: las filas de los faroles que siguen se leen alineadas a 16.
+    z.u64(0)
+    assert z.uso == 336
     n_luces
 }
