@@ -55,7 +55,8 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
   (points that a computation produces). The coordinate set is the one the material's reader names (`st`, `st0`...).
 - UsdPreviewSurface: diffuseColor, emissiveColor, roughness, metallic, opacity and normal as values or as
   UsdUVTexture files (channel, scale, bias, sourceColorSpace; 8-bit, 16-bit and float files), opacityThreshold,
-  ior, clearcoat. Meshes without a material use `displayColor`.
+  ior, clearcoat. Meshes without a material use `displayColor`, or 0.8 grey as in hdCycles.
+- The camera's near clipping plane: nothing nearer is seen, so a camera can stand behind a wall.
 - Rect, sphere, disk and cylinder lights (size, intensity, exposure, normalize, colour temperature, any
   transform). As in hdCycles the camera does not see them, mirrors do, they cast no shadow, and rect and disk
   lights shine from their front only. Within 1 to 3 % of hdCycles' brightness for each type.

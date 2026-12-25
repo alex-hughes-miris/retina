@@ -715,7 +715,7 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         auto bound = materials.find(mesh->GetMaterialId());
         if (bound != materials.end()) {
             material = bound->second;
-        } else if (!fallback(mesh->hasDisplayColor ? mesh->displayColor : GfVec3f(0.18f), &material)) {
+        } else if (!fallback(mesh->hasDisplayColor ? mesh->displayColor : GfVec3f(0.8f), &material)) {
             return false;
         }
         std::vector<uint32_t> perTriangle;
@@ -1069,7 +1069,11 @@ void HdRetinaRenderPass::_Execute(HdRenderPassStateSharedPtr const &renderPassSt
         const GfVec3d target = eye + front;
         const float e[3] = {float(eye[0]), float(eye[1]), float(eye[2])};
         const float t[3] = {float(target[0]), float(target[1]), float(target[2])};
-        if (!_Check(retina_set_camera(_engine, e, 3, t, 3, float(roll), float(fov), 0.0f, 0.0f), "retina_set_camera")) {
+        // The near plane cuts, as it does in a rasterizer: cameras are often placed behind a wall with it.
+        const double nearPlane = projection[3][3] == 0.0 && projection[2][2] != 1.0 ? projection[3][2] / (projection[2][2] - 1.0) : 0.0;
+        const double metres = std::max(0.0, nearPlane) * _toEngine.TransformDir(GfVec3d(1.0, 0.0, 0.0)).GetLength();
+        if (!_Check(retina_set_camera(_engine, e, 3, t, 3, float(roll), float(fov), 0.0f, 0.0f), "retina_set_camera") ||
+            !_Check(retina_set_near(_engine, float(metres)), "retina_set_near")) {
             _broken = true;
             return;
         }

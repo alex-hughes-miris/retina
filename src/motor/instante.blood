@@ -324,7 +324,7 @@ priv fn escribe_instante(mut r: Render, e: Escena, fotograma: u32, trozo: u32, t
     z.vec3(alto)
     z.f32(std.f32.tan(c.fov * 0.5 * 0.017453292))
     z.vec3(frente)
-    z.f32(0.0)
+    z.f32(std.f32.max(c.cerca, 0.0))
     z.u32(r.a.ancho)
     z.u32(r.a.alto)
     z.u32(trozo * r.a.muestras)

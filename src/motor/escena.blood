@@ -195,6 +195,8 @@ pub struct Camara {
     pub lente: f32 = 0.0
     /// Distancia enfocada; 0 enfoca el punto al que mira.
     pub foco: f32 = 0.0
+    /// La cámara no ve lo que queda más cerca que esta distancia, medida a lo largo de su eje.
+    pub cerca: f32 = 0.0
     /// Número de plano. Al cambiarlo, el estabilizador no mezcla lo de antes y lo de después del corte.
     pub toma: u32 = 0
 }

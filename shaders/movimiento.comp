@@ -19,7 +19,7 @@ void main() {
   vec3 d = normalize(T_.cam_x * s.x + T_.cam_y * s.y + T_.cam_z);
   rayQueryEXT q;
   uint flags = CON_ALFA ? 0u : gl_RayFlagsOpaqueEXT;
-  rayQueryInitializeEXT(q, accelerationStructureEXT(T_.acel), flags | CARAS, TODO, T_.cam, 0., d, 1e6);
+  rayQueryInitializeEXT(q, accelerationStructureEXT(T_.acel), flags | CARAS, TODO, T_.cam, T_.cerca / dot(d, T_.cam_z), d, 1e6);
   while (rayQueryProceedEXT(q)) {
     if (CON_ALFA) {
       Inst I = Insts(T_.insts).d[rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)];

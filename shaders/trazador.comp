@@ -192,7 +192,7 @@ bool ve_cristal(uvec2 px) {
     vec2 f = vec2(px) + .5 + (i == 0 ? vec2(0.) : (i == 1 ? 2. : -2.) * vec2(cos(g), sin(g)));
     vec2 s = (2. * f / vec2(T_.res) - 1.) * vec2(float(T_.res.x) / float(T_.res.y), -1.) * T_.tan_fov;
     float a = 2. * PI * u.y, r = sqrt(u.x) * T_.lente; vec3 w = r * (cos(a) * T_.cam_x + sin(a) * T_.cam_y), d = (T_.cam_x * s.x + T_.cam_y * s.y + T_.cam_z) * T_.foco - w;
-    rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(T_.acel), gl_RayFlagsOpaqueEXT, TODO, T_.cam + w, 0., normalize(d), 1e6); while (rayQueryProceedEXT(q)) {}
+    rayQueryEXT q; rayQueryInitializeEXT(q, accelerationStructureEXT(T_.acel), gl_RayFlagsOpaqueEXT, TODO, T_.cam + w, T_.cerca / dot(normalize(d), T_.cam_z), normalize(d), 1e6); while (rayQueryProceedEXT(q)) {}
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) continue;
     Inst I = Insts(T_.insts).d[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
     Mat m = Mats(T_.mats).d[I.mats != 0ul ? Uints(I.mats).d[rayQueryGetIntersectionPrimitiveIndexEXT(q, true)] : I.material];
@@ -222,7 +222,8 @@ void main() {
     vec3 d = T_.cam_x * s.x + T_.cam_y * s.y + T_.cam_z, o = T_.cam;
     if (T_.lente > 0.) { float a = 2. * PI * l.y, q = sqrt(l.x) * T_.lente; vec3 w = q * (cos(a) * T_.cam_x + sin(a) * T_.cam_y); o += w; d = d * T_.foco - w; }
     g_subpixel = f - (vec2(px) + .5);
-    vec3 al, no, c = camino(o, normalize(d), al, no);
+    d = normalize(d); o += d * (T_.cerca / dot(d, T_.cam_z));
+    vec3 al, no, c = camino(o, d, al, no);
     if (CON_FAROLES) for (uint i = 0u; i < n_f + T_.n_faroles - resto; i++) { g_dim = 4096u + i; c += luz_de_farol(Faroles(T_.faroles).d[i < n_f ? cuales[i] : resto + i - n_f], s, azar2()); }
     if (any(isnan(c)) || any(isinf(c))) c = vec3(0.);
     C += c; A += al; N += no;

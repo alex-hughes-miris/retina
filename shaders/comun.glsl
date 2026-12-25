@@ -54,7 +54,7 @@ layout(buffer_reference, scalar) readonly buffer Toma {
   vec3 cam; float lente;
   vec3 cam_x; float foco;
   vec3 cam_y; float tan_fov;
-  vec3 cam_z; float hojas;
+  vec3 cam_z; float cerca;   // la cámara no ve lo que queda más cerca, medido sobre su eje
   uvec2 res; uint muestra; uint muestras;
   uint semilla; uint rebotes; uint n_luces; float tope;
   uint trozo; uint n_trozos; float tiempo; uint n_materiales;
