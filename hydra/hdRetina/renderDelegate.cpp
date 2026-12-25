@@ -42,6 +42,7 @@ void HdRetinaRenderDelegate::_Initialize()
         {"Longest side of a texture, in pixels", HdRetinaRenderSettingsTokens->maxTextureSize, VtValue(2048)},
         {"Axis of a dome light's poles in its own space (Y or Z)", HdRetinaRenderSettingsTokens->domePole, VtValue(std::string("Y"))},
         {"Tracer (auto, compute, rays or ser)", HdRetinaRenderSettingsTokens->tracer, VtValue(std::string("auto"))},
+        {"Read sphere light scale and normal map scale and bias as hdCycles does", HdRetinaRenderSettingsTokens->hdCyclesCompat, VtValue(false)},
     };
     _PopulateDefaultSettings(_settingDescriptors);
 }

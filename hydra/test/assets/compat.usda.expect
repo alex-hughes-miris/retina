@@ -1,0 +1,4 @@
+# u v r g b tolerance (sRGB, 480x360, 64 passes, camera /World/cam)
+0.27 0.60 0.40 0.41 0.42 0.08   floor under the sphere light scaled by 0.1: lit as if it were not scaled
+0.75 0.80 0.11 0.13 0.17 0.06   floor far from it, lit from inside the big blue sphere light
+prim 0.27 0.60 /World/floor

@@ -159,6 +159,7 @@ void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *rende
                 Read(s, _tokens->ior, &surface.ior);
                 Read(s, _tokens->clearcoat, &surface.clearcoat);
                 Read(s, _tokens->clearcoatRoughness, &surface.clearcoatRoughness);
+                Read(s, _tokens->normal, &surface.normal);
                 surface.diffuseTexture = Wired(network, s, _tokens->diffuseColor, GetId());
                 surface.emissiveTexture = Wired(network, s, _tokens->emissiveColor, GetId());
                 surface.roughnessTexture = Wired(network, s, _tokens->roughness, GetId());

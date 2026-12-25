@@ -42,6 +42,8 @@ struct HdRetinaSurface {
     float clearcoat = 0.0f;
     float clearcoatRoughness = 0.01f;
     float normalScale = 1.0f;
+    /// The normal input when no texture is wired to it: tangent space, (0, 0, 1) is the surface's own.
+    GfVec3f normal{0.0f, 0.0f, 1.0f};
     /// Name of the texture coordinate set the textures read, when a reader names one.
     std::string stName;
     HdRetinaTexture diffuseTexture, emissiveTexture, roughnessTexture, metallicTexture, opacityTexture, normalTexture;

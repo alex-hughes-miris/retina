@@ -1,0 +1,51 @@
+#usda 1.0
+(
+    customLayerData = {
+        bool "retina:hdCyclesCompat" = 1
+    }
+    defaultPrim = "World"
+    doc = "retina:hdCyclesCompat: a sphere light keeps its radius whatever its scale, and lights what is inside it."
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "cam"
+    {
+        float2 clippingRange = (0.05, 500)
+        float focalLength = 24
+        float horizontalAperture = 36
+        float verticalAperture = 27
+        float xformOp:rotateX = -20
+        double3 xformOp:translate = (0, 3, 8)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+
+    def Mesh "floor"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-8, 0, 6), (8, 0, 6), (8, 0, -6), (-8, 0, -6)]
+        uniform token subdivisionScheme = "none"
+    }
+
+    def SphereLight "scaled"
+    {
+        float inputs:intensity = 6
+        float inputs:radius = 0.5
+        float3 xformOp:scale = (0.1, 0.1, 0.1)
+        double3 xformOp:translate = (-3, 2, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def SphereLight "around"
+    {
+        color3f inputs:color = (0.2, 0.4, 1)
+        float inputs:intensity = 0.02
+        float inputs:radius = 3000
+        float3 xformOp:scale = (0.01, 0.01, 0.01)
+        double3 xformOp:translate = (0, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}

@@ -19,7 +19,8 @@ class HdRetinaRenderParam;
     ((metersPerUnit, "retina:metersPerUnit"))   \
     ((maxTextureSize, "retina:maxTextureSize"))   \
     ((domePole, "retina:domePole"))               \
-    ((tracer, "retina:tracer"))
+    ((tracer, "retina:tracer"))                   \
+    ((hdCyclesCompat, "retina:hdCyclesCompat"))
 
 TF_DECLARE_PUBLIC_TOKENS(HdRetinaRenderSettingsTokens, , HDRETINA_RENDER_SETTINGS_TOKENS);
 

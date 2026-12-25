@@ -137,6 +137,15 @@ int main(int argc, char **argv)
     if (const char *tracer = std::getenv("HDRETINA_TEST_TRACER")) {
         settings[TfToken("retina:tracer")] = VtValue(std::string(tracer));
     }
+    // A stage can ask for the hdCycles readings itself: customLayerData = { bool "retina:hdCyclesCompat" = 1 }.
+    const VtDictionary layerData = stage->GetRootLayer()->GetCustomLayerData();
+    const VtValue *asked = layerData.GetValueAtPath("retina:hdCyclesCompat", "\n");
+    if (asked && asked->IsHolding<bool>()) {
+        settings[TfToken("retina:hdCyclesCompat")] = VtValue(asked->UncheckedGet<bool>());
+    }
+    if (const char *compat = std::getenv("HDRETINA_TEST_COMPAT")) {
+        settings[TfToken("retina:hdCyclesCompat")] = VtValue(std::atoi(compat) != 0);
+    }
     if (const char *passes = std::getenv("HDRETINA_TEST_PASSES")) {
         settings[TfToken("retina:passes")] = VtValue(std::atoi(passes));
     }

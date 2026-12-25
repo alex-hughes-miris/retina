@@ -464,6 +464,50 @@ void EachRow(int height, Row const &row)
     }, 64);
 }
 
+/// True when a normal map's scale, bias and colour space are the usual ones: raw numbers, 2 x - 1.
+bool PlainNormals(HdRetinaTexture const &t, Loaded const &file)
+{
+    if (!t.raw && (t.srgb || file.srgb)) {
+        return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (t.scale[c] != 2.0f || t.bias[c] != -1.0f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A normal map as its texture reader spells it out (colour space, then scale and bias), stored again as
+/// the 2 x - 1 the engine reads. hdCycles reads them this way; a reader that leaves scale and bias at 1 and 0
+/// then tilts every normal.
+std::vector<uint8_t> LiteralNormals(HdRetinaTexture const &t, Loaded const &file)
+{
+    const bool decode = !t.raw && (t.srgb || file.srgb);
+    std::array<std::array<float, 256>, 3> table;
+    for (int c = 0; c < 3; ++c) {
+        for (int v = 0; v < 256; ++v) {
+            const float stored = float(v) / 255.0f;
+            table[c][v] = (decode ? ToLinear(stored) : stored) * t.scale[c] + t.bias[c];
+        }
+    }
+    std::vector<uint8_t> out(file.rgba.size());
+    EachRow(file.height, [&](int y) {
+        const uint8_t *from = &file.rgba[size_t(y) * file.width * 4];
+        uint8_t *to = &out[size_t(y) * file.width * 4];
+        for (int x = 0; x < file.width; ++x, from += 4, to += 4) {
+            GfVec3f n(table[0][from[0]], table[1][from[1]], table[2][from[2]]);
+            const float length = n.GetLength();
+            n = length > 1e-6f ? n / length : GfVec3f(0.0f, 0.0f, 1.0f);
+            for (int c = 0; c < 3; ++c) {
+                to[c] = ToByte(0.5f * n[c] + 0.5f);
+            }
+            to[3] = from[3];
+        }
+    });
+    return out;
+}
+
 /// Colour picture for the base or the emission: sRGB bytes. Sets `baked` when scale and bias went into the pixels.
 std::vector<uint8_t> ColourPicture(HdRetinaTexture const &t, Loaded const &file, bool *baked)
 {
@@ -569,6 +613,8 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     ImageShelf shelf;
     // The engine takes pictures up to 4096 on a side; the default keeps big texture sets within memory.
     shelf.limit = std::clamp(_delegate->GetRenderSetting<int>(HdRetinaRenderSettingsTokens->maxTextureSize, 2048), 16, 4096);
+    // Off by default: read the places where hdCycles and UsdLux or this delegate part ways as hdCycles does.
+    const bool compat = _delegate->GetRenderSetting<bool>(HdRetinaRenderSettingsTokens->hdCyclesCompat, false);
     auto give = [&](std::string const &key, int w, int h, std::vector<uint8_t> const &pixels, uint32_t *id) {
         if (!_Check(retina_add_image(_engine, uint32_t(w), uint32_t(h), pixels.data(), pixels.size(), id), "retina_add_image")) {
             return false;
@@ -709,12 +755,29 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
             }
         }
         if (s.normalTexture.Wired()) {
-            const std::string key = "normal|" + s.normalTexture.file;
             Loaded const &file = shelf.File(s.normalTexture.file);
+            const bool literal = compat && !file.Empty() && !PlainNormals(s.normalTexture, file);
+            const std::string key = "normal|" + (literal ? s.normalTexture.Key() : s.normalTexture.file);
             auto known = shelf.made.find(key);
             if (known != shelf.made.end()) {
                 images.normal = known->second;
+            } else if (literal) {
+                if (!give(key, file.width, file.height, LiteralNormals(s.normalTexture, file), &images.normal)) {
+                    return false;
+                }
             } else if (!file.Empty() && !give(key, file.width, file.height, file.rgba, &images.normal)) {
+                return false;
+            }
+        }
+        if (compat && !s.normalTexture.Wired() && s.normal != GfVec3f(0.0f, 0.0f, 1.0f) && s.normal.GetLength() > 1e-6f) {
+            // A normal input with a constant other than (0, 0, 1) tilts the whole surface in hdCycles.
+            const GfVec3f n = s.normal.GetNormalized();
+            const std::vector<uint8_t> pixel = {ToByte(0.5f * n[0] + 0.5f), ToByte(0.5f * n[1] + 0.5f), ToByte(0.5f * n[2] + 0.5f), 255};
+            const std::string key = TfStringPrintf("normal|%d,%d,%d", pixel[0], pixel[1], pixel[2]);
+            auto known = shelf.made.find(key);
+            if (known != shelf.made.end()) {
+                images.normal = known->second;
+            } else if (!give(key, 1, 1, pixel, &images.normal)) {
                 return false;
             }
         }
@@ -817,12 +880,25 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         if (light->shaped) {
             TF_WARN("hdRetina: the cone, focus and IES profile of %s are not drawn; it shines evenly", light->GetId().GetText());
         }
-        const LampMesh lamp = MakeLamp(*light);
-        const GfMatrix4d m = light->transform * _toEngine;
+        LampMesh lamp = MakeLamp(*light);
+        GfMatrix4d placed = light->transform;
+        if (compat && light->type == HdPrimTypeTokens->sphereLight) {
+            // The hdCycles this was measured against keeps a sphere light's radius whatever its scale, and a
+            // point inside the sphere is lit by it. So the sphere shines inwards: from outside the far half is
+            // seen through the near half, which looks the same, and from inside it lights as hdCycles does.
+            placed.Orthonormalize(false);
+            for (float &n : lamp.normals) {
+                n = -n;
+            }
+            for (size_t i = 0; i + 2 < lamp.indices.size(); i += 3) {
+                std::swap(lamp.indices[i + 1], lamp.indices[i + 2]);
+            }
+        }
+        const GfMatrix4d m = placed * _toEngine;
         GfVec3f glow = light->light;
         if (light->normalize) {
             // The brightness is for the whole lamp, whatever its size: one unit of area gives `light`.
-            const double area = LampArea(lamp, light->transform);
+            const double area = LampArea(lamp, placed);
             if (area <= 0.0) {
                 continue;
             }
