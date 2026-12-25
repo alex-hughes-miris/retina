@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -440,6 +441,29 @@ float Number(HdRetinaTexture const &t, Loaded const &file, const uint8_t *texel)
     return std::clamp(stored * t.scale[c] + t.bias[c], 0.0f, 1.0f);
 }
 
+/// Number() for every byte a texel can hold: a picture has millions of texels and 256 values.
+std::array<uint8_t, 256> NumberTable(HdRetinaTexture const &t, Loaded const &file)
+{
+    std::array<uint8_t, 256> table;
+    uint8_t texel[4];
+    for (int v = 0; v < 256; ++v) {
+        texel[0] = texel[1] = texel[2] = texel[3] = uint8_t(v);
+        table[v] = ToByte(Number(t, file, texel));
+    }
+    return table;
+}
+
+/// Runs `row(y)` for every row of a picture, on all cores.
+template <class Row>
+void EachRow(int height, Row const &row)
+{
+    WorkParallelForN(size_t(height), [&](size_t begin, size_t end) {
+        for (size_t y = begin; y < end; ++y) {
+            row(int(y));
+        }
+    }, 64);
+}
+
 /// Colour picture for the base or the emission: sRGB bytes. Sets `baked` when scale and bias went into the pixels.
 std::vector<uint8_t> ColourPicture(HdRetinaTexture const &t, Loaded const &file, bool *baked)
 {
@@ -450,15 +474,27 @@ std::vector<uint8_t> ColourPicture(HdRetinaTexture const &t, Loaded const &file,
     }
     std::vector<uint8_t> out(file.rgba.size());
     const bool data = t.raw || file.linear;
-    for (size_t i = 0; i < out.size(); i += 4) {
-        for (int c = 0; c < 3; ++c) {
-            const int from = t.channel < 0 ? c : t.channel;
-            const float stored = float(file.rgba[i + from]) / 255.0f;
-            const float light = (data ? stored : ToLinear(stored)) * t.scale[from] + t.bias[from];
-            out[i + c] = ToByte(ToSrgb(light));
+    // What each stored byte becomes, for each of the three channels read.
+    std::array<std::array<uint8_t, 256>, 3> table;
+    int from[3];
+    for (int c = 0; c < 3; ++c) {
+        from[c] = t.channel < 0 ? c : t.channel;
+        for (int v = 0; v < 256; ++v) {
+            const float stored = float(v) / 255.0f;
+            const float light = (data ? stored : ToLinear(stored)) * t.scale[from[c]] + t.bias[from[c]];
+            table[c][v] = ToByte(ToSrgb(light));
         }
-        out[i + 3] = file.rgba[i + 3];
     }
+    EachRow(file.height, [&](int y) {
+        const uint8_t *in = &file.rgba[size_t(y) * file.width * 4];
+        uint8_t *to = &out[size_t(y) * file.width * 4];
+        for (int x = 0; x < file.width; ++x, in += 4, to += 4) {
+            to[0] = table[0][in[from[0]]];
+            to[1] = table[1][in[from[1]]];
+            to[2] = table[2][in[from[2]]];
+            to[3] = in[3];
+        }
+    });
     return out;
 }
 
@@ -596,14 +632,20 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                     // Only the opacity is textured: a white picture leaves the constant colour as it is.
                     pixels.assign(size_t(w) * h * 4, 255);
                 }
-                bool seeThrough = false;
-                for (int y = 0; y < h; ++y) {
+                std::atomic<bool> seeThrough(false);
+                const std::array<uint8_t, 256> opacity = alpha ? NumberTable(s.opacityTexture, *alpha) : std::array<uint8_t, 256>();
+                const int channel = std::max(0, s.opacityTexture.channel);
+                EachRow(h, [&](int y) {
+                    bool any = false;
                     for (int x = 0; x < w; ++x) {
                         uint8_t &a = pixels[(size_t(y) * w + x) * 4 + 3];
-                        a = alpha ? ToByte(Number(s.opacityTexture, *alpha, alpha->At(x, y, w, h))) : 255;
-                        seeThrough = seeThrough || a < 254;
+                        a = alpha ? opacity[alpha->At(x, y, w, h)[channel]] : 255;
+                        any = any || a < 254;
                     }
-                }
+                    if (any) {
+                        seeThrough = true;
+                    }
+                });
                 // Exporters often wire the alpha of a picture that has none: that surface stays opaque.
                 images.alpha = seeThrough;
                 if (known != shelf.made.end()) {
@@ -647,17 +689,20 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                 const int w = std::max(rough ? rough->width : 0, metal ? metal->width : 0);
                 const int h = std::max(rough ? rough->height : 0, metal ? metal->height : 0);
                 std::vector<uint8_t> pixels(size_t(w) * h * 4, 255);
-                for (int y = 0; y < h; ++y) {
+                const std::array<uint8_t, 256> roughness = rough ? NumberTable(s.roughnessTexture, *rough) : std::array<uint8_t, 256>();
+                const std::array<uint8_t, 256> metallic = metal ? NumberTable(s.metallicTexture, *metal) : std::array<uint8_t, 256>();
+                const int roughChannel = std::max(0, s.roughnessTexture.channel), metalChannel = std::max(0, s.metallicTexture.channel);
+                EachRow(h, [&](int y) {
                     for (int x = 0; x < w; ++x) {
                         uint8_t *to = &pixels[(size_t(y) * w + x) * 4];
                         if (rough) {
-                            to[1] = ToByte(Number(s.roughnessTexture, *rough, rough->At(x, y, w, h)));
+                            to[1] = roughness[rough->At(x, y, w, h)[roughChannel]];
                         }
                         if (metal) {
-                            to[2] = ToByte(Number(s.metallicTexture, *metal, metal->At(x, y, w, h)));
+                            to[2] = metallic[metal->At(x, y, w, h)[metalChannel]];
                         }
                     }
-                }
+                });
                 if (!give(key, w, h, pixels, &images.metalRoughness)) {
                     return false;
                 }
