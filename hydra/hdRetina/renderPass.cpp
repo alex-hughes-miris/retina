@@ -769,18 +769,6 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                 return false;
             }
         }
-        if (compat && !s.normalTexture.Wired() && s.normal != GfVec3f(0.0f, 0.0f, 1.0f) && s.normal.GetLength() > 1e-6f) {
-            // A normal input with a constant other than (0, 0, 1) tilts the whole surface in hdCycles.
-            const GfVec3f n = s.normal.GetNormalized();
-            const std::vector<uint8_t> pixel = {ToByte(0.5f * n[0] + 0.5f), ToByte(0.5f * n[1] + 0.5f), ToByte(0.5f * n[2] + 0.5f), 255};
-            const std::string key = TfStringPrintf("normal|%d,%d,%d", pixel[0], pixel[1], pixel[2]);
-            auto known = shelf.made.find(key);
-            if (known != shelf.made.end()) {
-                images.normal = known->second;
-            } else if (!give(key, 1, 1, pixel, &images.normal)) {
-                return false;
-            }
-        }
         // A file that could not be read leaves its input at the constant value.
         HdRetinaSurface used = s;
         if (images.metalRoughness != 0) {

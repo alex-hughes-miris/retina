@@ -67,13 +67,15 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
   transform). As in hdCycles the camera does not see them, mirrors do, they cast no shadow, and rect and disk
   lights shine from their front only. Within 1 to 3 % of hdCycles' brightness for each type.
   With 2 to 32 of them each point shares its light samples by power and distance, half of them evenly.
-  A sphere light's radius follows its transform's scale and it shines outwards only. The hdCycles this was
-  measured against keeps the radius whatever the scale, so a light
-  scaled by 0.15 is 45 times brighter there, and lights what is inside the sphere; current Cycles sources
-  scale the radius as hdRetina does. `retina:hdCyclesCompat` switches to that older reading.
-  That hdCycles also turns a sphere light with an authored shaping cone into a spot light, and with a cone of
-  180 degrees the spot lights next to nothing (most pixels get no light at all). hdRetina draws no cones, with
-  or without the setting, so such lights do not match.
+  A sphere light's radius follows its transform's scale and it shines outwards only. The hdCycles build this
+  was measured against keeps the radius whatever the scale, so a light scaled by 0.15 is 45 times brighter
+  there, and lights what is inside the sphere. `retina:hdCyclesCompat` switches to that reading. It is pinned
+  to that build: the Cycles sources on its main branch scale the radius as hdRetina does and shape a cone
+  only below 90 degrees.
+  That build also changes a sphere light that has a shaping cone authored. Seen from outside its radius, a
+  cone of 180 degrees leaves most of the scene with no light at all and a cone of 45 degrees lights a patch;
+  from inside the radius a cone of 180 degrees changes little (about 0.86 of the light without it). hdRetina
+  draws no cones, with or without the setting, so such lights do not match.
 - One distant light (the engine's sun; intensity, exposure, angle and normalize; with several, the brightest) and dome lights as a sky of
   one colour or with a latitude-longitude picture (resampled to at most 2048 x 1024; not importance sampled,
   so a picture with a small bright sun is noisy). With no lights the engine's
@@ -96,7 +98,7 @@ Set `HDRETINA_TIMING=1` to see which GPU and tracer it runs on and where the bui
 | `retina:upAxis` | `Y` | Set to `Z` for Z-up stages: Hydra does not tell a delegate |
 | `retina:metersPerUnit` | 1.0 | The stage's value; the engine works in metres |
 | `retina:domePole` | `Y` | Axis of a dome light's poles in its own space. UsdLux says Y; `Z` matches hdCycles, Blender and Omniverse |
-| `retina:hdCyclesCompat` | off | Read three things as the measured hdCycles does: a sphere light keeps its radius whatever its scale and lights what is inside it; a normal map goes through its colour space, scale and bias as written (hdRetina otherwise always reads raw 2 x - 1); a constant `normal` other than (0, 0, 1) tilts the surface (roughly: the tilt's direction differs on meshes without `st`) |
+| `retina:hdCyclesCompat` | off | Read two things as the hdCycles build this was measured against does: a sphere light keeps its radius whatever its scale and lights what is inside it; a normal map goes through its colour space, scale and bias as written (hdRetina otherwise always reads raw 2 x - 1). Not covered: shaping cones, and a constant `normal` input other than (0, 0, 1), which that hdCycles applies in a tangent frame of its own |
 | `retina:tracer` | `auto` | `compute` (ray queries in a compute shader), `rays` (ray tracing pipeline), `ser` (the pipeline with shader execution reordering), or `auto` for the best the GPU offers |
 | `retina:maxTextureSize` | 2048 | Larger pictures are halved until they fit (the engine's own limit is 4096) |
 
