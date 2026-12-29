@@ -32,18 +32,25 @@ renderer.setCamera(cam)
 gen = gg.GlslShaderGenerator.create(); ctx = gs.GenContext(gen); ctx.registerSourceCodeSearchPath(search)
 cms = gs.DefaultColorManagementSystem.create(gen.getTarget()); cms.loadLibrary(stdlib); gen.setColorManagementSystem(cms)
 ctx.getOptions().targetColorSpaceOverride = 'lin_rec709'
-for k, spec in enumerate(specs):
-    path, element = spec.split('::')
-    doc = mx.createDocument(); mx.readFromXmlFile(doc, path, search); doc.importLibrary(stdlib)
-    shader = gen.generate('r%d' % k, doc.getDescendant(element), ctx)
-    sp = mx.FileSearchPath(os.path.dirname(os.path.abspath(path))); sp.append(os.path.join(ROOT, 'resources/Images')); images.setSearchPath(sp)
-    renderer.setLightHandler(None)
-    renderer.createProgram(shader); renderer.validateInputs(); renderer.setSize(N, N); renderer.render()
-    img = renderer.captureImage(None)
-    px = np.array([[img.getTexelColor(x, y).asTuple()[:3] for x in range(N)] for y in range(N)], dtype=np.float64)[::-1]
-    # Retina's pixel is a Gaussian of sigma 0.42 pixels around the centre (shaders/trazador.comp), not a box.
-    c = (np.arange(N) + .5) / ss; centres = np.arange(size) + .5
-    w = np.exp(-.5 * ((centres[:, None] - c[None, :]) / .42) ** 2); w /= w.sum(axis=1, keepdims=True)
-    px = np.einsum('iy,yxc->ixc', w, px); px = np.einsum('jx,ixc->ijc', w, px).astype(np.float32)
-    np.save(os.path.join(out, '%d.npy' % (k + 1)), px)
-    print(k + 1, element, px.mean(axis=(0, 1)))
+import json
+if specs[0].endswith('.json'):   # programs.json of gen_retina.py: the reference of each generated program, named by its number
+    todo = [(r['program'], r['file'], r['element']) for r in json.load(open(specs[0])) if 'skipped' not in r]
+else:
+    todo = [(k + 1,) + tuple(s.split('::')) for k, s in enumerate(specs)]
+for number, path, element in todo:
+    try:
+        doc = mx.createDocument(); mx.readFromXmlFile(doc, path, search); doc.importLibrary(stdlib)
+        shader = gen.generate('r%d' % number, doc.getDescendant(element), ctx)
+        sp = mx.FileSearchPath(os.path.dirname(os.path.abspath(path))); sp.append(os.path.join(ROOT, 'resources/Images')); images.setSearchPath(sp)
+        renderer.setLightHandler(None)
+        renderer.createProgram(shader); renderer.validateInputs(); renderer.setSize(N, N); renderer.render()
+        img = renderer.captureImage(None)
+        px = np.array([[img.getTexelColor(x, y).asTuple()[:3] for x in range(N)] for y in range(N)], dtype=np.float64)[::-1]
+        # Retina's pixel is a Gaussian of sigma 0.42 pixels around the centre (shaders/trazador.comp), not a box.
+        c = (np.arange(N) + .5) / ss; centres = np.arange(size) + .5
+        w = np.exp(-.5 * ((centres[:, None] - c[None, :]) / .42) ** 2); w /= w.sum(axis=1, keepdims=True)
+        px = np.einsum('iy,yxc->ixc', w, px); px = np.einsum('jx,ixc->ijc', w, px).astype(np.float32)
+        np.save(os.path.join(out, '%d.npy' % number), px)
+        if len(todo) < 20: print(number, element, px.mean(axis=(0, 1)))
+    except Exception as e:
+        print('FAILED', number, element, str(e).split('\n')[0][:160])

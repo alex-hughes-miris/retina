@@ -1,0 +1,37 @@
+"""bulk.py <programs.json> <spv folder> <ref folder> <out folder> <size> <samples> <mx_host.exe> <MaterialX root>
+Draws every generated program in Retina, compares with the reference of the same number, writes matrix.json."""
+import sys, os, json, struct, subprocess
+import numpy as np
+from PIL import Image
+progs, spv, ref, out, size, spp, host, root = sys.argv[1:9]; size = int(size)
+os.makedirs(out, exist_ok=True); rows = []; cache = {}
+def rgba(path):
+    if path not in cache:
+        dst = os.path.join(out, 'img_%d.rgba' % len(cache)); im = Image.open(path).convert('RGBA')
+        open(dst, 'wb').write(struct.pack('<II', *im.size) + im.tobytes()); cache[path] = dst
+    return cache[path]
+for r in json.load(open(progs)):
+    row = {'program': r['program'], 'file': os.path.basename(r['file']), 'element': r['element']}
+    rows.append(row)
+    if 'skipped' in r: row['status'] = 'not generated'; row['why'] = r['skipped'].split(': ', 1)[-1]; continue
+    row['needs'] = r.get('needs', [])
+    args = [host, spv, os.path.join(out, '%d.f32' % r['program']), str(r['program']), str(size), spp, '1']
+    try:
+        if r['images']:
+            name = r['images'][0]['file']
+            found = [p for p in (os.path.join(os.path.dirname(r['file']), name), os.path.join(root, 'resources', 'Images', name), os.path.join(root, name)) if os.path.isfile(p)]
+            if not found: row['status'] = 'no image'; row['why'] = name; continue
+            args.append(rgba(found[0]))
+        p = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        if p.returncode: row['status'] = 'render failed'; row['why'] = (p.stderr or p.stdout)[-200:]; continue
+        t = np.fromfile(args[2], dtype=np.float32).reshape(size, size, 3).astype(np.float64)[2:-2, 2:-2]
+        os.remove(args[2])
+        rp = os.path.join(ref, '%d.npy' % r['program'])
+        if not os.path.isfile(rp): row['status'] = 'no reference'; continue
+        d = np.abs(t - np.load(rp).astype(np.float64)[2:-2, 2:-2])
+        row['max'] = float(d.max()); row['mean'] = float(d.mean()); row['over_0.01'] = int((d.max(axis=2) > .01).sum())
+        row['status'] = 'match' if d.max() < .005 else ('close' if d.mean() < .002 else 'differs')
+    except Exception as e:
+        row['status'] = 'error'; row['why'] = str(e)[:200]
+json.dump(rows, open(os.path.join(out, 'matrix.json'), 'w'), indent=1)
+import collections; print(collections.Counter(r['status'] for r in rows))
