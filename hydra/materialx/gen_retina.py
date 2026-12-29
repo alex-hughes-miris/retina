@@ -121,15 +121,15 @@ def main():
               for j in range(b.size()):
                   u = b[j]; t = u.getType().getName()
                   if t == 'filename':
-                      samplers.append({'name': u.getName(), 'file': u.getValue().getValueString() if u.getValue() else '', 'path': u.getPath()})
+                      samplers.append({'name': u.getVariable(), 'file': u.getValue().getValueString() if u.getValue() else '', 'path': u.getPath()})
                       continue
-                  if bname != 'PublicUniforms': private.append(u.getName()); continue
-                  if t in CLOSURE_ZERO: consts.append(f'  const {t} {u.getName()} = {CLOSURE_ZERO[t]};'); continue
+                  if bname != 'PublicUniforms': private.append(u.getVariable()); continue
+                  if t in CLOSURE_ZERO: consts.append(f'  const {t} {u.getVariable()} = {CLOSURE_ZERO[t]};'); continue
                   glsl = GLSL_TYPE[t]
-                  consts.append(f'  const {glsl} {u.getName()} = {literal(glsl, u.getValue())};')
+                  consts.append(f'  const {glsl} {u.getVariable()} = {literal(glsl, u.getValue())};')
           vd = stage.getInputBlock('VertexData'); geometry = []
           for j in range(vd.size()):
-              name = vd[j].getName(); glsl = GLSL_TYPE[vd[j].getType().getName()]
+              name = vd[j].getVariable(); glsl = GLSL_TYPE[vd[j].getType().getName()]
               if name not in GEOMETRY: raise Unsupported(f'{spec}: needs geometry input {name}, which Retina does not supply yet')
               if GEOMETRY_TYPE[name] != glsl: raise Unsupported(f'{spec}: {name} is {glsl} here')
           body = None; result = None; mine = []; my_macros = []
@@ -190,16 +190,17 @@ def main():
             'float mx_retina_dFdx(float x) { return 0.; } vec2 mx_retina_dFdx(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdx(vec3 x) { return vec3(0.); }',
             'float mx_retina_dFdy(float x) { return 0.; } vec2 mx_retina_dFdy(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdy(vec3 x) { return vec3(0.); }',
             'float mx_retina_fwidth(float x) { return 0.; } vec2 mx_retina_fwidth(vec2 x) { return vec2(0.); } vec3 mx_retina_fwidth(vec3 x) { return vec3(0.); }', '']
+    lights = ['// The one light of a surface shader is the direction Retina asks about, with radiance 1.',
+              'LightData u_lightData[1];',
+              'int numActiveLightSources() { return u_numActiveLightSources; }',
+              'void sampleLightSource(LightData light, vec3 position, out lightshader result) { result.intensity = vec3(1.); result.direction = g_mtlx_L; }']
+    for j, item in enumerate(shared):      # right after the type they need, before any node graph that loops over lights
+        if bare(item).startswith('struct LightData'): shared[j] = item + '\n\n' + '\n'.join(lights); break
     joined = '\n\n'.join(shared)
     joined = re.sub(r'\bsampler2D\b', 'MxTex', joined)
     joined = re.sub(r'\b(texture|textureLod|textureSize)\s*\(', r'mx_retina_\1(', joined)
     joined = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', joined)
     text += [joined, '']
-    if 'surface' in kinds:
-        text += ['// The one light of a surface shader is the direction Retina asks about, with radiance 1.',
-                 'LightData u_lightData[1];',
-                 'int numActiveLightSources() { return u_numActiveLightSources; }',
-                 'void sampleLightSource(LightData light, vec3 position, out lightshader result) { result.intensity = vec3(1.); result.direction = g_mtlx_L; }', '']
     text += [re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', b) for b in bodies] + ['']
     text.append('vec3 mtlx_surface(uint k) {')
     text.append('  switch (k) {')

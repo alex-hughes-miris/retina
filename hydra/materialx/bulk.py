@@ -5,6 +5,8 @@ import numpy as np
 from PIL import Image
 progs, spv, ref, out, size, spp, host, root = sys.argv[1:9]; size = int(size)
 os.makedirs(out, exist_ok=True); rows = []; cache = {}
+# REF_ORDER: the spec list the references were numbered by, when it is not the list these programs came from.
+order = {s: k + 1 for k, s in enumerate(open(os.environ['REF_ORDER']).read().split())} if os.environ.get('REF_ORDER') else {}
 def rgba(path):
     if path not in cache:
         dst = os.path.join(out, 'img_%d.rgba' % len(cache)); im = Image.open(path).convert('RGBA')
@@ -22,11 +24,11 @@ for r in json.load(open(progs)):
             found = [p for p in (os.path.join(os.path.dirname(r['file']), name), os.path.join(root, 'resources', 'Images', name), os.path.join(root, name)) if os.path.isfile(p)]
             if not found: row['status'] = 'no image'; row['why'] = name; continue
             args.append(rgba(found[0]))
-        p = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        p = subprocess.run(args, capture_output=True, text=True, timeout=600)
         if p.returncode: row['status'] = 'render failed'; row['why'] = (p.stderr or p.stdout)[-200:]; continue
         t = np.fromfile(args[2], dtype=np.float32).reshape(size, size, 3).astype(np.float64)[2:-2, 2:-2]
         os.remove(args[2])
-        rp = os.path.join(ref, '%d.npy' % r['program'])
+        rp = os.path.join(ref, '%d.npy' % order.get(r['file'] + '::' + r['element'], r['program']))
         if not os.path.isfile(rp): row['status'] = 'no reference'; continue
         d = np.abs(t - np.load(rp).astype(np.float64)[2:-2, 2:-2])
         row['max'] = float(d.max()); row['mean'] = float(d.mean()); row['over_0.01'] = int((d.max(axis=2) > .01).sum())
