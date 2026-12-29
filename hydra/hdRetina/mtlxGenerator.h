@@ -27,6 +27,8 @@ struct Spec {
 struct Options {
     /// Where MaterialX's libraries/ folder is.
     MaterialX::FileSearchPath search;
+    /// The standard libraries, when the caller has them loaded already; else they are read from libraries/ in `search`.
+    MaterialX::ConstDocumentPtr libraries;
     /// Inputs as constants in the code: fastest to draw, and a new shader for every change of a value.
     bool bake = false;
     /// Kinds of environment block to leave in a surface (INDIRECT, TRANSMISSION). Retina traces those rays itself.

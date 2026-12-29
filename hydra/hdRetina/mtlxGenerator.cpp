@@ -762,7 +762,11 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
 {
     Result result;
     mx::DocumentPtr stdlib = mx::createDocument();
-    mx::loadLibraries({"libraries"}, options.search, stdlib);
+    if (options.libraries) {
+        stdlib->copyContentFrom(options.libraries);
+    } else {
+        mx::loadLibraries({"libraries"}, options.search, stdlib);
+    }
     mx::ShaderGeneratorPtr gen = mx::VkShaderGenerator::create();
     mx::DefaultColorManagementSystemPtr cms = mx::DefaultColorManagementSystem::create(gen->getTarget());
     cms->loadLibrary(stdlib);

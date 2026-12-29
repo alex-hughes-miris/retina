@@ -42,7 +42,6 @@ endif()
 add_library(hdRetina SHARED
     hdRetina/light.cpp
     hdRetina/material.cpp
-    hdRetina/materialx.cpp
     hdRetina/mesh.cpp
     hdRetina/renderBuffer.cpp
     hdRetina/renderDelegate.cpp
@@ -58,7 +57,10 @@ target_link_libraries(hdRetina PRIVATE retina arch tf gf js vt plug ar sdf hd hi
 # MaterialX networks need an OpenUSD built with MaterialX; without one the delegate understands UsdPreviewSurface only.
 if(TARGET hdMtlx)
     target_compile_definitions(hdRetina PRIVATE HDRETINA_MATERIALX)
-    target_link_libraries(hdRetina PRIVATE hdMtlx MaterialXCore MaterialXFormat)
+    target_sources(hdRetina PRIVATE hdRetina/materialx.cpp hdRetina/mtlxGenerator.cpp)
+    target_link_libraries(hdRetina PRIVATE hdMtlx MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenGlsl)
+    # The tracers are compiled again around the generated code, from their sources.
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/" DESTINATION plugin/usd/hdRetina/resources/glsl FILES_MATCHING PATTERN "*.glsl" PATTERN "*.comp")
     # The generator on its own, to check it against materialx/gen_retina.py.
     add_executable(gen_retina materialx/gen_retina.cpp hdRetina/mtlxGenerator.cpp)
     target_compile_options(gen_retina PRIVATE ${HDRETINA_WARNINGS})

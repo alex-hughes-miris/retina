@@ -142,8 +142,9 @@ Built against an OpenUSD that has MaterialX, the delegate can run MaterialX surf
 | Variable | Effect |
 |---|---|
 | `HDRETINA_MATERIALX=1` | Ask Hydra for the `mtlx` network of each material. A material that has both a UsdPreviewSurface and a MaterialX network then uses the MaterialX one |
-| `HDRETINA_MATERIALX_BUILDER` | Command that makes the shaders of a scene's networks; it is given a folder. `python materialx/build_set.py` is one |
-| `HDRETINA_MATERIALX_CACHE` | Where those folders are kept, one per distinct set of networks. Defaults to a folder in the temporary directory |
+| `HDRETINA_GLSLANG` | The glslang that compiles the engine's tracers around the generated code. Defaults to `glslang` on `PATH`; `spirv-opt` is used too when it is there |
+| `HDRETINA_SHADER_SOURCES` | The engine's shader sources. Defaults to the copy installed with the plugin |
+| `HDRETINA_MATERIALX_CACHE` | Where the shaders made for a scene's networks are kept, one folder per distinct generated code. Defaults to a folder in the temporary directory |
 | `HDRETINA_MATERIALX_DUMP` | A folder to write each material's MaterialX document to |
 
 The first render of a new set of networks compiles the engine's tracer with their code, which takes from

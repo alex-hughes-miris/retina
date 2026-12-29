@@ -1,4 +1,4 @@
-# u v r g b tolerance (sRGB, 480x270, 64 passes), with HDRETINA_MATERIALX=1 and a builder
+# u v r g b tolerance (sRGB, 480x270, 64 passes), with HDRETINA_MATERIALX=1
 0.13 0.40 0.79 0.15 0.18 0.08   A: red square, top-left (network written in USD, image through st)
 0.22 0.60 0.13 0.15 0.92 0.08   A: blue square, bottom-right
 0.22 0.40 0.80 0.85 0.93 0.08   A: white square

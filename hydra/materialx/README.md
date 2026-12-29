@@ -65,16 +65,19 @@ geometric property named in `MX_UV` (default `st`) is Retina's texture coordinat
 ## From a USD stage
 
 hdRetina, built against an OpenUSD that has MaterialX and run with `HDRETINA_MATERIALX=1`, takes each material's
-MaterialX network from Hydra (hdMtlx makes the document), and before it opens the engine has the shaders of the
-scene's networks made by the command in `HDRETINA_MATERIALX_BUILDER`. `build_set.py` is that command: it runs
-`gen_retina.py`, compiles the tracers with glslang, and keeps the result by the hash of the generated code, so a
-scene whose networks differ from an earlier one's only in their numbers reuses its shaders and its compiled
-pipelines. `stage/mtlx.usda` has a network written in USD with an image, a material from a `.mtlx` file, and a
-material with both kinds of network. Measured on it (three networks, RTX 4070): 16 s to generate and compile,
-36 s for the driver to build the pipelines, then under a second from the caches.
+MaterialX network from Hydra (hdMtlx makes the document). Before it opens the engine it generates the code of the
+scene's networks itself (`hdRetina/mtlxGenerator.cpp`, on the MaterialX libraries OpenUSD already links), compiles
+the tracers around it with glslang, and keeps the result by the hash of the generated code, so a scene whose
+networks differ from an earlier one's only in their numbers reuses its shaders and its compiled pipelines. It needs
+glslang on `PATH` (or `HDRETINA_GLSLANG`) and nothing else: no Python. `stage/mtlx.usda` has a network written in
+USD with an image, a material from a `.mtlx` file, a material with both kinds of network, and one that reads its
+coordinates from another primvar; `stage/mtlx.usda.expect` holds what `render_usd` must see. Measured on it (four
+networks, RTX 4070): about 20 s the first time, a second or two from the caches, and under a second more when
+only a number changed.
 
-The generator is still this Python script, so the builder needs Python with MaterialX; moving it into the
-delegate, on the MaterialX libraries OpenUSD already links, is the step after.
+A graph with two or more unit conversions can come out of MaterialX with them in a different order from one run
+to the next. The pictures are the same, but the code is not, so such a scene may compile again after a change of
+value.
 
 Not yet: refraction and subsurface (MaterialX's GLSL only approximates them; they have to go to Retina's
 own glass and subsurface), emission as a light source, opacity, vertex colours, second UV set, screen-space

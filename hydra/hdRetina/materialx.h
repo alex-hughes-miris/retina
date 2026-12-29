@@ -38,13 +38,13 @@ struct HdRetinaMtlxSet {
     std::map<SdfPath, HdRetinaMtlxProgram> programs;
 };
 
-/// Makes, or finds already made, the shaders that run these networks. The engine's shaders are compiled with the code
-/// MaterialX generates for them, which takes from seconds to minutes, so each distinct set of documents is kept in a folder
-/// under HDRETINA_MATERIALX_CACHE. HDRETINA_MATERIALX_BUILDER names the command that fills that folder: it reads specs.txt
-/// there (a document and its shader node on each line) and writes gen/programs.json, gen/inputs_<program>.f32 and
-/// shaders.txt, the folder of the compiled shaders.
+/// Makes, or finds already made, the shaders that run these networks: the engine's shaders in `stock`, with the tracers
+/// compiled again around the code MaterialX generates. That takes from seconds to minutes, so each distinct set of documents
+/// is kept in a folder under HDRETINA_MATERIALX_CACHE, and the compiled shaders in one named after the generated code.
+/// Needs the engine's shader sources (HDRETINA_SHADER_SOURCES, or the plugin's glsl resources) and glslang (HDRETINA_GLSLANG,
+/// or on PATH).
 /// A network that cannot be made is left out, with a warning; the caller draws it as a plain surface.
-HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> const &documents);
+HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> const &documents, std::string const &stock);
 
 PXR_NAMESPACE_CLOSE_SCOPE
 

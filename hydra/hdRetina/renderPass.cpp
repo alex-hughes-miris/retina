@@ -832,7 +832,11 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
             documents[entry.first] = {entry.second->surface.materialx, entry.second->surface.materialxNode, entry.second->surface.stName};
         }
     }
-    const HdRetinaMtlxSet mtlx = HdRetinaBuildMtlxSet(documents);
+#ifdef HDRETINA_MATERIALX
+    const HdRetinaMtlxSet mtlx = HdRetinaBuildMtlxSet(documents, ShaderFolder());
+#else
+    const HdRetinaMtlxSet mtlx;
+#endif
     if (!documents.empty()) {
         lap("MaterialX shaders");
     }
