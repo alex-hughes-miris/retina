@@ -20,6 +20,10 @@ vec2 direccion_emision(uint marcas, vec3 n, vec3 d) {
   return vec2(.5 - a / (2. * PI), acos(clamp(r.y, -1., 1.)) / PI);
 }
 #endif
+#ifdef MTLX
+// Código que genera MaterialX para cada material de la escena: mtlx_superficie(s, g, d, programa).
+#include "mtlx_gen.glsl"
+#endif
 Sup superficie(Golpe g, vec3 d) {
   Mat m = Mats(T_.mats).d[g.mat];
   Sup s; s.base = m.base; s.emision = m.emision; s.rug = m.rugosidad; s.metal = m.metal; s.trans = m.transmision; s.sss = m.sss;
@@ -75,6 +79,9 @@ Sup superficie(Golpe g, vec3 d) {
     gr = g.o2w * gr * m.relieve;
     s.n = normalize(s.n - (gr - s.n * dot(gr, s.n)));
   }
+#ifdef MTLX
+  if (m.patron >= PROGRAMA_0) { mtlx_superficie(s, g, d, m.patron - PROGRAMA_0); return s; }
+#endif
   if (CON_TEXTURAS && (m.marcas & M_MAPAS) != 0u) {
 #ifdef LUCES_BLENDER
     if (CON_EMISION_MAPA && (m.marcas & (M_REFLEJO | M_INCIDENTE)) != 0u) {

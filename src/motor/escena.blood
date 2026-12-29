@@ -172,6 +172,9 @@ pub struct Material {
     pub tela_rugosidad: f32 = 0.5
     pub relieve: f32 = 0.0
     pub patron: Patron = Patron.Liso
+    /// Programa de MaterialX que calcula la superficie, contado desde 1. Con 0, ninguno. Solo lo entiende un trazador
+    /// compilado con MTLX, que lleva el código generado para cada programa (shaders/materiales/patrones.glsl).
+    pub programa: u32 = 0
     pub escala: f32 = 1.0
     /// Cristal de pared fina: refleja y tiñe, pero no desvía.
     pub fino: bool = false

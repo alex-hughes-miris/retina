@@ -21,7 +21,7 @@ needs { std.Unsafe } fails { motor.gpu.Error } {
     z.f32(m.barniz)
     z.f32(m.barniz_rugosidad)
     z.f32(m.relieve)
-    z.u32(m.patron.numero())
+    z.u32(if m.programa > 0 { PROGRAMA_0 + m.programa - 1 } else { m.patron.numero() })
     z.f32(m.escala)
     let marcas = (if m.fino { 1u32 } else { 0u32 }) | (if m.llama { 2u32 } else { 0u32 })
     if m.sin_sombra { marcas = marcas | 4 }
@@ -127,6 +127,8 @@ priv fn escribe_filas(mut z: motor.nativo.Zona, t: math.Transform) needs { std.U
 
 /// Marca de los faroles en la lista de dónde empieza la luz de cada objeto, y cuánto se agrandan para los reflejos.
 /// Igual que en geometria.glsl.
+/// Primer número de `Mat.patron` que es un programa de MaterialX y no un patrón. Igual que PROGRAMA_0 en shaders/comun.glsl.
+priv const PROGRAMA_0: u32 = 1000
 priv const FAROL: i32 = -3
 priv const FAROL_MAYOR: f32 = 4.0
 
@@ -143,7 +145,7 @@ priv fn escribe_faroles(mut z: motor.nativo.Zona, e: Escena, mut inicio: Vec<i32
         let o = e.objetos[i]
         let m = e.materiales[o.material.to_u64()]
         if !m.farol || !o.visible || !o.en_camara || (n.to_u64() + 1) * 32 > z.tam { continue }
-        if m.usa_alfa() || m.con_texturas() || m.fino || m.llama || m.patron != .Liso || m.translucido > 0.0 || m.cristal > 0.0 { continue }
+        if m.usa_alfa() || m.con_texturas() || m.fino || m.llama || m.patron != .Liso || m.programa > 0 || m.translucido > 0.0 || m.cristal > 0.0 { continue }
         let radio = o.t.x_axis.length()
         let lejos = o.t.translation.sub(c.ojo).dot(frente) - foco
         if lejos <= radio || radio * foco > 0.5 * c.lente * lejos { continue }

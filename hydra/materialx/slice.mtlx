@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <nodegraph name="slice">
+    <constant name="c1" type="color3">
+      <input name="value" type="color3" value="0.25, 0.5, 0.75" />
+    </constant>
+    <output name="constant_out" type="color3" nodename="c1" />
+    <image name="i1" type="color3">
+      <input name="file" type="filename" value="grid.png" colorspace="srgb_texture" />
+    </image>
+    <output name="image_out" type="color3" nodename="i1" />
+    <position name="p1" type="vector3">
+      <input name="space" type="string" value="object" />
+    </position>
+    <fractal3d name="f1" type="color3">
+      <input name="position" type="vector3" nodename="p1" />
+      <input name="octaves" type="integer" value="3" />
+    </fractal3d>
+    <multiply name="m1" type="color3">
+      <input name="in1" type="color3" nodename="f1" />
+      <input name="in2" type="float" value="0.5" />
+    </multiply>
+    <add name="a1" type="color3">
+      <input name="in1" type="color3" nodename="m1" />
+      <input name="in2" type="float" value="0.5" />
+    </add>
+    <output name="noise_out" type="color3" nodename="a1" />
+  </nodegraph>
+</materialx>

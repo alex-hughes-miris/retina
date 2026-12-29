@@ -1,0 +1,188 @@
+"""gen_retina.py <out folder> <file.mtlx>::<element path> ...
+Turns MaterialX graphs into one GLSL file that Retina's tracer includes when it is compiled with -DMTLX.
+Program k (counted from 0, in the order given) is called for materials whose RETINA_MATERIAL_PROGRAM is k + 1.
+The node code is MaterialX's own (its Vulkan GLSL generator); this only rehosts it: uniforms become constants,
+geometry inputs read Retina's hit record, image samplers read Retina's images.
+Writes mtlx_gen.glsl and programs.json into the out folder."""
+import sys, os, re, json
+import MaterialX as mx
+from MaterialX import PyMaterialXGenShader as gs, PyMaterialXGenGlsl as gg
+
+ROOT = os.environ.get('MATERIALX_ROOT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'MaterialX-1.39.3')   # a MaterialX 1.39.3 source tree
+
+# Vertex data of MaterialX's generated shader -> expression over Retina's Golpe `g`.
+GEOMETRY = {
+    'positionObject': 'g.pr',
+    'positionWorld': 'g.p',
+    'normalWorld': 'g.ns',
+    'texcoord_0': 'g.tex',
+}
+GLSL_TYPE = {'float': 'float', 'integer': 'int', 'boolean': 'bool', 'color3': 'vec3', 'color4': 'vec4', 'vector2': 'vec2',
+             'vector3': 'vec3', 'vector4': 'vec4', 'matrix33': 'mat3', 'matrix44': 'mat4', 'string': 'int'}
+GEOMETRY_TYPE = {'positionObject': 'vec3', 'positionWorld': 'vec3', 'normalWorld': 'vec3', 'texcoord_0': 'vec2'}
+ADDRESS = {'periodic': 0, 'mirror': 2, 'clamp': 1, 'constant': 1}   # Retina: 0 repeats, 2 mirrors, others clamp
+MAP_SLOTS = ['metal_rugosidad']   # the one slot whose texels Retina keeps as stored; more images need their own table
+
+
+class Unsupported(Exception): pass
+
+
+def split_items(src):
+    """Top-level declarations of a GLSL source, in order. Comments stay attached to what follows them."""
+    items, i, n, start, depth = [], 0, len(src), 0, 0
+    def emit(end):
+        nonlocal start
+        t = src[start:end].strip('\n')
+        if t.strip(): items.append(t)
+        start = end
+    while i < n:
+        c = src[i]
+        if src.startswith('//', i):
+            i = src.find('\n', i); i = n if i < 0 else i; continue
+        if src.startswith('/*', i):
+            i = src.find('*/', i) + 2; continue
+        if c == '#' and depth == 0 and src[start:i].strip() == '' or (c == '#' and depth == 0 and src[:i].rstrip(' \t').endswith('\n')):
+            j = i
+            while True:
+                e = src.find('\n', j); e = n if e < 0 else e
+                if src[e - 1] != '\\': break
+                j = e + 1
+            if src[start:i].strip() and not re.sub(r'//[^\n]*|/\*.*?\*/', '', src[start:i], flags=re.S).strip():
+                pass   # comments before a directive stay with it
+            elif src[start:i].strip():
+                emit(i)
+            i = e; emit(i); continue
+        if c in '{(': depth += 1
+        elif c in '})':
+            depth -= 1
+            if c == '}' and depth == 0:
+                j = i + 1
+                while j < n and src[j] in ' \t\r\n': j += 1
+                if j >= n or src[j] != ';':
+                    i += 1; emit(i); continue
+        elif c == ';' and depth == 0:
+            i += 1; emit(i); continue
+        i += 1
+    emit(n)
+    return items
+
+
+def bare(item):
+    return re.sub(r'//[^\n]*|/\*.*?\*/', '', item, flags=re.S).strip()
+
+
+def literal(glsl_type, value):
+    if value is None: return f'{glsl_type}(0)'
+    v = value.getValueString()
+    if glsl_type == 'bool': return 'true' if v.lower() == 'true' else 'false'
+    if glsl_type == 'int': return str(int(v))
+    parts = [repr(float(p)) for p in v.split(',')]
+    return f'{glsl_type}({", ".join(parts)})'
+
+
+def main():
+    out = sys.argv[1]; os.makedirs(out, exist_ok=True)
+    search = mx.FileSearchPath(ROOT)
+    stdlib = mx.createDocument(); mx.loadLibraries(mx.getDefaultDataLibraryFolders(), search, stdlib)
+    gen = gg.VkShaderGenerator.create(); ctx = gs.GenContext(gen); ctx.registerSourceCodeSearchPath(search)
+    cms = gs.DefaultColorManagementSystem.create(gen.getTarget()); cms.loadLibrary(stdlib); gen.setColorManagementSystem(cms)
+    ctx.getOptions().targetColorSpaceOverride = 'lin_rec709'
+    shared, seen, macros, programs, bodies = [], set(), [], [], []
+    specs = sys.argv[2:]
+    if specs and specs[0].startswith('@'): specs = open(specs[0][1:]).read().split()
+    for k, spec in enumerate(specs):
+      path, element = spec.split('::')
+      try:
+          doc = mx.createDocument(); mx.readFromXmlFile(doc, path, search); doc.importLibrary(stdlib)
+          elem = doc.getDescendant(element)
+          if elem is None: raise Unsupported(f'{spec}: no such element')
+          if elem.getType() not in GLSL_TYPE: raise Unsupported(f'{spec}: output of type {elem.getType()}; only pattern outputs so far')
+          shader = gen.generate(f'p{k}', elem, ctx)
+          src = shader.getSourceCode('pixel').replace('\r\n', '\n')
+          stage = shader.getStage('pixel')
+          needs = ['derivatives'] if re.search(r'\b(dFdx|dFdy|fwidth)\s*\(', src) else []
+          consts, samplers, private = [], [], []
+          blocks = stage.getUniformBlocks()
+          for bname in blocks:
+              b = blocks[bname]
+              for j in range(b.size()):
+                  u = b[j]; t = u.getType().getName()
+                  if t == 'filename':
+                      samplers.append({'name': u.getName(), 'file': u.getValue().getValueString() if u.getValue() else '', 'path': u.getPath()})
+                      continue
+                  if bname != 'PublicUniforms': private.append(u.getName()); continue
+                  glsl = GLSL_TYPE[t]
+                  consts.append(f'  const {glsl} {u.getName()} = {literal(glsl, u.getValue())};')
+          vd = stage.getInputBlock('VertexData'); geometry = []
+          for j in range(vd.size()):
+              name = vd[j].getName(); glsl = GLSL_TYPE[vd[j].getType().getName()]
+              if name not in GEOMETRY: raise Unsupported(f'{spec}: needs geometry input {name}, which Retina does not supply yet')
+              if GEOMETRY_TYPE[name] != glsl: raise Unsupported(f'{spec}: {name} is {glsl} here')
+          body = None; result = None; mine = []; my_macros = []
+          for item in split_items(src):
+              b = bare(item)
+              if b.startswith('#version') or b.startswith('#pragma'): continue
+              if re.match(r'layout\s*\(', b):
+                  m = re.search(r'\bout\s+(\w+)\s+(\w+)\s*;', b)
+                  if m: result = (m.group(1), m.group(2))
+                  continue
+              if re.match(r'void\s+main\s*\(\s*\)', b):
+                  body = b[b.index('{') + 1:b.rindex('}')]; continue
+              key = re.sub(r'\s+', ' ', b)
+              if key in seen: continue
+              m = re.match(r'#define\s+(\w+)', b)
+              if m: my_macros.append(m.group(1))
+              mine.append((key, item))
+          if body is None or result is None: raise Unsupported(f'{spec}: generated shader has no main or no output')
+          if len(samplers) > len(MAP_SLOTS): raise Unsupported(f'{spec}: {len(samplers)} images; this stage of the work carries {len(MAP_SLOTS)}')
+          tex = []
+          for j, s in enumerate(samplers):
+              node = doc.getDescendant(s['path'].rsplit('/', 1)[0]) if s['path'] else None
+              mode = lambda inp: ADDRESS.get(node.getInputValue(inp) if node is not None and node.getInputValue(inp) else 'periodic', 0)
+              bordes = mode('uaddressmode') | (mode('vaddressmode') << 2)
+              s['slot'] = MAP_SLOTS[j]; s['bordes'] = bordes
+              tex.append(f'  MxTex {s["name"]} = MxTex(mapas_de(g.mat).{MAP_SLOTS[j]}, {bordes}u);')
+          for name in private:
+              if len(re.findall(r'\b%s\b' % re.escape(name), src)) > 1: raise Unsupported(f'{spec}: needs {name}, which Retina does not supply yet')
+          for key, item in mine:      # only a program that is accepted adds its declarations
+              if key not in seen: seen.add(key); shared.append(item)
+          macros += my_macros
+          fn = [f'// Program {k}: {os.path.basename(path)} {element}', f'vec4 mtlx_p{k}(Golpe g) {{'] + geometry + consts + tex
+          fn += [f'  {result[0]} {result[1]};', body.strip('\n'), f'  return vec4({result[1]});' if result[0] == 'vec4' else f'  return {result[1]};', '}']
+          bodies.append('\n'.join(fn))
+          programs.append({'program': k + 1, 'file': path, 'element': element, 'type': elem.getType(), 'images': samplers, 'needs': needs})
+      except Exception as e:
+        reason = str(e).split('\n')[0][:200]
+        bodies.append(f'// Program {k}: {os.path.basename(path)} {element}: not generated ({reason})\nvec4 mtlx_p{k}(Golpe g) {{ return vec4(1., 0., 1., 1.); }}')
+        programs.append({'program': k + 1, 'file': path, 'element': element, 'skipped': reason, 'kind': type(e).__name__})
+    text = ['// Generated by gen_retina.py from MaterialX %s. Do not edit.' % mx.getVersionString(),
+            'struct MxTex { uint64_t dir; uint bordes; };',
+            '// What MaterialX calls the vertex data, filled from the hit before a program runs. Its node graphs read it as a global.',
+            'struct MxVd { ' + ' '.join(f'{GEOMETRY_TYPE[n]} {n};' for n in GEOMETRY) + ' };', 'MxVd vd;',
+            '// Texels as stored, filtered at the base level; the colour transform is MaterialX code that runs after, as in the reference.',
+            'vec4 mx_retina_texture(MxTex t, vec2 uv) { return t.dir == 0ul ? vec4(0.) : vec4(muestra(t.dir, t.bordes, uv, vec2(0.), false), 1.); }', 'vec4 mx_retina_textureLod(MxTex t, vec2 uv, float lod) { return mx_retina_texture(t, uv); }',
+            'ivec2 mx_retina_textureSize(MxTex t, int lod) { return t.dir == 0ul ? ivec2(1) : max(ivec2(Uints(t.dir).d[0], Uints(t.dir).d[1]) >> lod, ivec2(1)); }',
+            '// A path tracer has no screen-space derivatives. These stand in until the hit record carries the footprint of each input.',
+            'float mx_retina_dFdx(float x) { return 0.; } vec2 mx_retina_dFdx(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdx(vec3 x) { return vec3(0.); }',
+            'float mx_retina_dFdy(float x) { return 0.; } vec2 mx_retina_dFdy(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdy(vec3 x) { return vec3(0.); }',
+            'float mx_retina_fwidth(float x) { return 0.; } vec2 mx_retina_fwidth(vec2 x) { return vec2(0.); } vec3 mx_retina_fwidth(vec3 x) { return vec3(0.); }', '']
+    joined = '\n\n'.join(shared)
+    joined = re.sub(r'\bsampler2D\b', 'MxTex', joined)
+    joined = re.sub(r'\b(texture|textureLod|textureSize)\s*\(', r'mx_retina_\1(', joined)
+    joined = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', joined)
+    text += [joined, ''] + [re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', b) for b in bodies] + ['']
+    text.append('void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {')
+    text.append('  vd = MxVd(' + ', '.join(GEOMETRY.values()) + ');')
+    text.append('  vec4 c = vec4(1., 0., 1., 1.);')
+    text.append('  switch (k) {')
+    for k in range(len(bodies)): text.append(f'    case {k}u: c = mtlx_p{k}(g); break;')
+    text += ['  }', '  s.base = c.rgb;', '}', '']
+    text += [f'#undef {m}' for m in dict.fromkeys(macros)]
+    open(os.path.join(out, 'mtlx_gen.glsl'), 'w', newline='\n').write('\n'.join(text) + '\n')
+    json.dump(programs, open(os.path.join(out, 'programs.json'), 'w'), indent=1)
+    bad = [p for p in programs if 'skipped' in p]
+    print(f'{len(bad)} not generated')
+    print(f'{len(programs)} programs, {len(shared)} shared declarations, {sum(len(t) for t in text)} characters')
+
+
+main()

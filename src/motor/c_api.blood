@@ -26,7 +26,7 @@
 namespace motor
 
 @export("RETINA_API_VERSION")
-pub const C_API_VERSION: u32 = 4
+pub const C_API_VERSION: u32 = 5
 
 /// The version of the library in use. A host compares it with the RETINA_API_VERSION of the header it was compiled with.
 @export("retina_api_version")
@@ -68,7 +68,7 @@ pub const C_PLANE_NORMAL: u32 = 2
 
 /// Numbers in a material, as retina_add_material and retina_set_material take them.
 @export("RETINA_MATERIAL_FLOATS")
-pub const C_MATERIAL_FLOATS: u64 = 28
+pub const C_MATERIAL_FLOATS: u64 = 29
 // Where each one goes. A color takes three places.
 @export("RETINA_MATERIAL_BASE_COLOR")
 pub const C_MATERIAL_BASE_COLOR: u64 = 0
@@ -114,6 +114,10 @@ pub const C_MATERIAL_EMISSION_MAP: u64 = 25
 pub const C_MATERIAL_METAL_ROUGHNESS_MAP: u64 = 26
 @export("RETINA_MATERIAL_NORMAL_MAP")
 pub const C_MATERIAL_NORMAL_MAP: u64 = 27
+/// The MaterialX program that computes the surface, counted from 1, or 0 for none. It needs shaders compiled with MTLX
+/// that hold the generated code of that program; the other numbers stay as defaults and inputs of it.
+@export("RETINA_MATERIAL_PROGRAM")
+pub const C_MATERIAL_PROGRAM: u64 = 28
 
 /// Kinds of lamp for retina_add_lamp. The camera does not see a lamp; reflections do.
 @export("RETINA_LAMP_POINT")
@@ -193,12 +197,14 @@ priv fn textura_c(x: f32, n: u64) -> Option<Textura> {
 priv fn material_c(d: [f32], imagenes: u64) -> Option<Material> {
     if d.len() != C_MATERIAL_FLOATS || !valen(d) { return .None }
     let modo = d[C_MATERIAL_ALPHA_MODE]
+    let programa = d[C_MATERIAL_PROGRAM]
+    if programa < 0.0 || programa > 65535.0 || programa != programa.floor() { return .None }
     let alfa: Alfa = if modo == 0.0 { .Opaco } else if modo == 1.0 { .Mezcla } else if modo == 2.0 { .Recorte } else { return .None }
     .Some(Material {
         base: v3_en(d, C_MATERIAL_BASE_COLOR), rugosidad: d[C_MATERIAL_ROUGHNESS], emision: v3_en(d, C_MATERIAL_EMISSION), metal: d[C_MATERIAL_METALLIC]
         translucido: d[C_MATERIAL_SUBSURFACE], alcance: v3_en(d, C_MATERIAL_SUBSURFACE_RADIUS), cristal: d[C_MATERIAL_GLASS], ior: d[C_MATERIAL_IOR]
         opacidad: d[C_MATERIAL_OPACITY], alfa, corte: d[C_MATERIAL_ALPHA_CUTOFF], barniz: d[C_MATERIAL_COAT], barniz_rugosidad: d[C_MATERIAL_COAT_ROUGHNESS]
-        tela: v3_en(d, C_MATERIAL_SHEEN_COLOR), tela_rugosidad: d[C_MATERIAL_SHEEN_ROUGHNESS], fino: d[C_MATERIAL_THIN] != 0.0
+        tela: v3_en(d, C_MATERIAL_SHEEN_COLOR), tela_rugosidad: d[C_MATERIAL_SHEEN_ROUGHNESS], fino: d[C_MATERIAL_THIN] != 0.0, programa: programa.to_u32()
         mapa_base: textura_c(d[C_MATERIAL_BASE_MAP], imagenes)?, mapa_emision: textura_c(d[C_MATERIAL_EMISSION_MAP], imagenes)?
         mapa_metal_rugosidad: textura_c(d[C_MATERIAL_METAL_ROUGHNESS_MAP], imagenes)?, mapa_normal: textura_c(d[C_MATERIAL_NORMAL_MAP], imagenes)?
         // The normal scale and the shadowless flag keep their defaults until a host needs them.

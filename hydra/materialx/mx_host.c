@@ -1,0 +1,86 @@
+// mx_host <shader folder> <out.f32> <program, from 1> <size> <samples> <tracer> [image.rgba]
+// One quad that fills the frame, its object-space points on a tilted plane, drawn with a MaterialX program.
+// Writes the albedo plane as size*size*3 floats, top row first. image.rgba: two uint32 (width, height) and RGBA bytes.
+#define _CRT_SECURE_NO_WARNINGS
+#include "retina.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static uint64_t engine;
+static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
+static void check(int32_t rc, const char *what) {
+    if (rc == RETINA_OK) return;
+    char text[512] = {0};
+    retina_error(engine, (uint8_t *)text, sizeof text - 1);
+    fprintf(stderr, "%s: code %d, vulkan %d: %s\n", what, rc, retina_gpu_code(engine), text);
+    exit(1);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 7) { fprintf(stderr, "usage\n"); return 2; }
+    const uint32_t program = (uint32_t)atoi(argv[3]), size = (uint32_t)atoi(argv[4]), samples = (uint32_t)atoi(argv[5]);
+    check(retina_new(&engine), "new");
+    uint32_t image = 0;
+    if (argc > 7) {
+        FILE *f = fopen(argv[7], "rb");
+        uint32_t wh[2];
+        if (!f || fread(wh, 4, 2, f) != 2) { fprintf(stderr, "cannot read %s\n", argv[7]); return 1; }
+        size_t n = (size_t)wh[0] * wh[1] * 4;
+        uint8_t *px = malloc(n);
+        if (fread(px, 1, n, f) != n) { fprintf(stderr, "short image\n"); return 1; }
+        fclose(f);
+        check(retina_add_image(engine, wh[0], wh[1], px, n, &image), "add_image");
+        free(px);
+    }
+    float m[RETINA_MATERIAL_FLOATS] = {0};
+    m[RETINA_MATERIAL_BASE_COLOR] = m[RETINA_MATERIAL_BASE_COLOR + 1] = m[RETINA_MATERIAL_BASE_COLOR + 2] = 1.f;
+    m[RETINA_MATERIAL_SUBSURFACE_RADIUS] = 0.01f; m[RETINA_MATERIAL_SUBSURFACE_RADIUS + 1] = 0.005f; m[RETINA_MATERIAL_SUBSURFACE_RADIUS + 2] = 0.003f;
+    m[RETINA_MATERIAL_ROUGHNESS] = 1.f; m[RETINA_MATERIAL_IOR] = 1.5f; m[RETINA_MATERIAL_OPACITY] = 1.f; m[RETINA_MATERIAL_ALPHA_CUTOFF] = .5f;
+    m[RETINA_MATERIAL_COAT_ROUGHNESS] = .05f; m[RETINA_MATERIAL_SHEEN_ROUGHNESS] = .5f;
+    m[RETINA_MATERIAL_METALLIC] = 1.f;  // the albedo plane of a metal is its base colour and nothing else
+    m[RETINA_MATERIAL_METAL_ROUGHNESS_MAP] = (float)image;  // the slot whose texels stay as stored
+    m[RETINA_MATERIAL_PROGRAM] = (float)program;
+    uint32_t mat = 0;
+    check(retina_add_material(engine, m, RETINA_MATERIAL_FLOATS, &mat), "add_material");
+
+    // Object space: P(u, v) = O + L (u a + v b). World: ((2u - 1), (2v - 1), 0), so the transform is not the identity.
+    const float O[3] = {.3f, -.2f, .5f}, a[3] = {.8f, .36f, .48f}, b[3] = {-.6f, .48f, .64f}, c[3] = {0.f, -.8f, .6f}, L = 1.7f, s = 2.f / L;
+    float p[12], nn[12], uv[8];
+    for (int k = 0; k < 4; k++) {
+        float u = (k == 1 || k == 2) ? 1.f : 0.f, v = k >= 2 ? 1.f : 0.f;
+        for (int j = 0; j < 3; j++) { p[k * 3 + j] = O[j] + L * (u * a[j] + v * b[j]); nn[k * 3 + j] = c[j]; }
+        uv[k * 2] = u; uv[k * 2 + 1] = v;
+    }
+    const uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
+    uint64_t mesh = 0, object = 0;
+    check(retina_add_mesh(engine, p, 12, nn, 12, uv, 8, idx, 6, NULL, 0, &mesh), "add_mesh");
+    float t[12];
+    for (int j = 0; j < 3; j++) { t[j * 3] = s * a[j]; t[j * 3 + 1] = s * b[j]; t[j * 3 + 2] = s * c[j]; }
+    for (int r = 0; r < 3; r++) t[9 + r] = (r < 2 ? -1.f : 0.f) - (t[r] * O[0] + t[3 + r] * O[1] + t[6 + r] * O[2]);
+    check(retina_add_object(engine, mesh, mat, t, 12, &object), "add_object");
+
+    const float D = 10.f, eye[3] = {0, 0, D}, target[3] = {0, 0, 0}, white[3] = {1, 1, 1};
+    check(retina_set_camera(engine, eye, 3, target, 3, 0, 2.f * atanf(.9f / D) * 57.29577951308232f, 0, 0), "set_camera");
+    check(retina_set_sky(engine, white, 3, white, 3, white, 3), "set_sky");
+    check(retina_configure(engine, size, size, 1, samples, 2, 0), "configure");
+    check(retina_set_tracer(engine, (uint32_t)atoi(argv[6])), "set_tracer");
+    double t0 = now();
+    check(retina_open(engine, (const uint8_t *)argv[1], strlen(argv[1])), "open");
+    double t1 = now();
+    check(retina_render(engine, 0), "render");
+    double t2 = now();
+    check(retina_render(engine, 0), "render");
+    double t3 = now();
+    size_t n = (size_t)size * size * 3;
+    float *out = malloc(n * sizeof *out);
+    check(retina_read_plane(engine, RETINA_PLANE_ALBEDO, out, n), "read_plane");
+    FILE *f = fopen(argv[2], "wb");
+    if (!f || fwrite(out, sizeof *out, n, f) != n) { fprintf(stderr, "cannot write %s\n", argv[2]); return 1; }
+    fclose(f);
+    printf("open %.3f s, first render %.3f s, second render %.3f s\n", t1 - t0, t2 - t1, t3 - t2);
+    check(retina_free(engine), "free");
+    return 0;
+}

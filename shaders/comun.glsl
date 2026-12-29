@@ -28,6 +28,9 @@ const uint M_FINO = 1u;      // cristal de pared fina: no desvía la luz
 const uint M_LLAMA = 2u;     // brilla y deja pasar los rayos
 const uint M_SIN_SOMBRA = 4u;
 const uint M_MAPAS = 8u;
+#ifdef MTLX
+const uint PROGRAMA_0 = 1000u; // Mat.patron desde aquí es un programa de MaterialX
+#endif
 const uint M_ALFA = 16u;
 #ifdef LUCES_BLENDER
 const uint M_UNA_CARA = 128u, M_DORSO = 256u;
