@@ -158,5 +158,21 @@
    0
   ],
   "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "distance_units.mtlx::unit_vector3": {
+  "value": [
+   0.00635,
+   0.00635,
+   0.00635
+  ],
+  "why": "a quarter of an inch in metres, the scene unit: values that carry a unit are converted (specification: units)"
+ },
+ "distance_units.mtlx::unit_vector4": {
+  "value": [
+   0.00635,
+   0.00635,
+   0.00635
+  ],
+  "why": "a quarter of an inch in metres, the scene unit: values that carry a unit are converted (specification: units)"
  }
 }

@@ -42,7 +42,13 @@ else:
 renderer.setCamera(cam)
 gen = gg.GlslShaderGenerator.create(); ctx = gs.GenContext(gen); ctx.registerSourceCodeSearchPath(search)
 cms = gs.DefaultColorManagementSystem.create(gen.getTarget()); cms.loadLibrary(stdlib); gen.setColorManagementSystem(cms)
+# Values that carry a unit are converted to the scene's: metres, unless MX_DISTANCE_UNIT says otherwise.
+units = gs.UnitSystem.create(gen.getTarget()); registry = mx.UnitConverterRegistry.create()
+for kind in ('distance', 'angle'):
+    unit_type = stdlib.getUnitTypeDef(kind); registry.addUnitConverter(unit_type, mx.LinearUnitConverter.create(unit_type))
+units.loadLibrary(stdlib); units.setUnitConverterRegistry(registry); gen.setUnitSystem(units)
 ctx.getOptions().targetColorSpaceOverride = 'lin_rec709'
+ctx.getOptions().targetDistanceUnit = os.environ.get('MX_DISTANCE_UNIT', 'meter')
 handler = None
 if light:
     to = np.array([float(x) for x in light.split(',')]); to /= np.linalg.norm(to)

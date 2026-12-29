@@ -829,7 +829,7 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
     std::map<SdfPath, HdRetinaMtlxDocument> documents;
     for (auto const &entry : _param->materials) {
         if (!entry.second->surface.materialx.empty()) {
-            documents[entry.first] = {entry.second->surface.materialx, entry.second->surface.materialxNode};
+            documents[entry.first] = {entry.second->surface.materialx, entry.second->surface.materialxNode, entry.second->surface.stName};
         }
     }
     const HdRetinaMtlxSet mtlx = HdRetinaBuildMtlxSet(documents);

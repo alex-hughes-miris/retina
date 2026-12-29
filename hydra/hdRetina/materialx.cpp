@@ -1,5 +1,6 @@
 #include "materialx.h"
 
+#include "pxr/base/arch/env.h"
 #include "pxr/base/arch/fileSystem.h"
 #include "pxr/base/arch/hash.h"
 #include "pxr/base/js/json.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -53,7 +55,16 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
     for (auto const &entry : documents) {
         distinct.emplace(entry.second.node + "\n" + entry.second.xml, 0);
     }
-    std::string all = builder;
+    // The generator is told which primvars are the texture coordinates (MX_UV), which is part of what it makes.
+    std::set<std::string> uvs = {"st"};
+    for (auto const &entry : documents) {
+        if (!entry.second.uv.empty()) {
+            uvs.insert(entry.second.uv);
+        }
+    }
+    const std::string uv = TfStringJoin(uvs.begin(), uvs.end(), ",");
+    ArchSetEnv("MX_UV", uv, true);
+    std::string all = builder + "\n" + uv;
     size_t count = 0;
     for (auto &entry : distinct) {
         entry.second = count++;
@@ -61,7 +72,7 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
     }
     const std::string root = TfGetenv("HDRETINA_MATERIALX_CACHE", ArchGetTmpDir() + std::string("/hdRetina-materialx"));
     const std::string folder = TfStringReplace(root, "\\", "/") + TfStringPrintf("/%016llx", (unsigned long long)ArchHash64(all.data(), all.size()));
-    if (!TfPathExists(folder + "/done")) {
+    if (!TfPathExists(folder + "/specs.txt")) {
         if (!TfMakeDirs(folder, -1, true)) {
             TF_WARN("hdRetina: cannot make the folder %s for MaterialX shaders", folder.c_str());
             return set;
@@ -78,11 +89,13 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
         }
         WriteText(folder + "/specs.txt", specs);
         std::fprintf(stderr, "hdRetina: making the shaders of %zu MaterialX networks in %s\n", distinct.size(), folder.c_str());
-        const int code = std::system((builder + " \"" + folder + "\"").c_str());
-        if (code != 0 || !TfPathExists(folder + "/gen/programs.json") || !TfPathExists(folder + "/shaders.txt")) {
-            TF_WARN("hdRetina: %s failed (%d) for %s; MaterialX networks are drawn plain", builder.c_str(), code, folder.c_str());
-            return set;
-        }
+    }
+    // The builder is asked every time: only it knows whether what the folder holds was made by the generator and the
+    // engine shaders of today. When it was, it returns at once.
+    const int code = std::system((builder + " \"" + folder + "\"").c_str());
+    if (code != 0 || !TfPathExists(folder + "/gen/programs.json") || !TfPathExists(folder + "/shaders.txt")) {
+        TF_WARN("hdRetina: %s failed (%d) for %s; MaterialX networks are drawn plain", builder.c_str(), code, folder.c_str());
+        return set;
     }
     JsParseError error;
     const JsValue parsed = JsParseString(ReadText(folder + "/gen/programs.json"), &error);
@@ -92,7 +105,7 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
     }
     JsArray const &list = parsed.GetJsArray();
     std::vector<HdRetinaMtlxProgram> made(distinct.size());
-    std::vector<std::string> why(distinct.size(), "the builder left it out");
+    std::vector<std::string> why(distinct.size(), "the builder left it out"), missing(distinct.size());
     for (size_t k = 0; k < list.size() && k < made.size(); ++k) {
         if (!list[k].IsObject()) {
             continue;
@@ -116,6 +129,19 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
                                              ? file->second.GetString() : std::string());
             }
         }
+        auto geomprops = p.find("geomprops");
+        if (geomprops != p.end() && geomprops->second.IsArray()) {
+            for (JsValue const &prop : geomprops->second.GetJsArray()) {
+                if (!prop.IsObject()) {
+                    continue;
+                }
+                JsObject const &g = prop.GetJsObject();
+                auto supplied = g.find("supplied"), name = g.find("name");
+                if (supplied != g.end() && supplied->second.IsBool() && !supplied->second.GetBool() && name != g.end() && name->second.IsString()) {
+                    missing[k] += (missing[k].empty() ? "" : ", ") + name->second.GetString();
+                }
+            }
+        }
         const std::string numbers = ReadText(folder + TfStringPrintf("/gen/inputs_%u.f32", made[k].program));
         made[k].values.resize(numbers.size() / sizeof(float));
         if (!made[k].values.empty()) {
@@ -128,11 +154,13 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
             TF_WARN("hdRetina: %s: no shader for its MaterialX network (%s); it is drawn plain", entry.first.GetText(), why[k].c_str());
             continue;
         }
+        if (!missing[k].empty()) {
+            TF_WARN("hdRetina: %s reads the primvars %s, which the engine does not carry; those nodes give their default",
+                    entry.first.GetText(), missing[k].c_str());
+        }
         set.programs[entry.first] = made[k];
     }
     if (!set.programs.empty()) {
-        // Only a set that gave something is kept: a builder that could make nothing may do better once it is put right.
-        WriteText(folder + "/done", "");
         // The builder says where the compiled shaders are: sets whose code is the same share them.
         set.shaders = TfStringTrim(ReadText(folder + "/shaders.txt"));
         set.pipelines = set.shaders + "/pipelines";

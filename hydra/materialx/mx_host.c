@@ -52,11 +52,16 @@ int main(int argc, char **argv) {
     m[RETINA_MATERIAL_PROGRAM] = (float)program;
     uint32_t mat = 0;
     check(retina_add_material(engine, m, RETINA_MATERIAL_FLOATS, &mat), "add_material");
+    // MX_INPUTS_FIRST: other values of the same inputs, given before the engine opens; the real ones then replace them
+    // between the two renders. The picture must be that of a run that had the real ones from the start.
+    static float values[65536], first[65536]; size_t n_values = 0, n_first = 0;
     if (inputs) {
-        static float values[65536]; size_t n = 0;
         FILE *f = fopen(inputs, "rb");
-        if (f) { n = fread(values, sizeof(float), 65536, f); fclose(f); }   // no file: a program with no numbers
-        check(retina_set_material_inputs(engine, mat, values, n, images, n_images), "set_material_inputs");
+        if (f) { n_values = fread(values, sizeof(float), 65536, f); fclose(f); }   // no file: a program with no numbers
+        f = getenv("MX_INPUTS_FIRST") ? fopen(getenv("MX_INPUTS_FIRST"), "rb") : NULL;
+        if (f) { n_first = fread(first, sizeof(float), 65536, f); fclose(f); }
+        if (n_first) check(retina_set_material_inputs(engine, mat, first, n_first, images, n_images), "set_material_inputs");
+        else check(retina_set_material_inputs(engine, mat, values, n_values, images, n_images), "set_material_inputs");
     }
 
     // Object space: P(u, v) = O + L (u a + v b). World: ((2u - 1), (2v - 1), 0), so the transform is not the identity.
@@ -95,6 +100,7 @@ int main(int argc, char **argv) {
     double t1 = now();
     check(retina_render(engine, 0), "render");
     double t2 = now();
+    if (n_first) check(retina_set_material_inputs(engine, mat, values, n_values, images, n_images), "set_material_inputs again");
     check(retina_render(engine, 0), "render");
     double t3 = now();
     size_t n = (size_t)size * size * 3;

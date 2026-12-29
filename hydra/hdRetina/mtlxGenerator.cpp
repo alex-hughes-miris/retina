@@ -1,0 +1,1394 @@
+#include "mtlxGenerator.h"
+
+#include <MaterialXCore/Unit.h>
+#include <MaterialXFormat/Util.h>
+#include <MaterialXFormat/XmlIo.h>
+#include <MaterialXGenGlsl/VkShaderGenerator.h>
+#include <MaterialXGenShader/DefaultColorManagementSystem.h>
+#include <MaterialXGenShader/GenContext.h>
+#include <MaterialXGenShader/Shader.h>
+#include <MaterialXGenShader/ShaderStage.h>
+#include <MaterialXGenShader/UnitSystem.h>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace mx = MaterialX;
+
+namespace hdRetinaMtlx {
+
+namespace {
+
+// Vertex data of MaterialX's generated shader -> expression over Retina's Golpe `g`.
+const std::vector<std::pair<std::string, std::string>> GEOMETRY = {
+    {"positionObject", "g.pr"},
+    {"positionWorld", "g.p"},
+    {"normalWorld", "g.ns"},
+    {"normalObject", "normalize(g.ns * g.o2w)"},
+    {"tangentWorld", "mx_retina_tangent(g, false)"},
+    {"bitangentWorld", "mx_retina_tangent(g, true)"},
+    {"tangentObject", "normalize(inverse(g.o2w) * mx_retina_tangent(g, false))"},
+    {"bitangentObject", "normalize(inverse(g.o2w) * mx_retina_tangent(g, true))"},
+    {"texcoord_0", "g.tex"},
+};
+const std::map<std::string, std::string> GLSL_TYPE = {
+    {"float", "float"}, {"integer", "int"}, {"boolean", "bool"}, {"color3", "vec3"}, {"color4", "vec4"}, {"vector2", "vec2"},
+    {"vector3", "vec3"}, {"vector4", "vec4"}, {"matrix33", "mat3"}, {"matrix44", "mat4"}, {"string", "int"}};
+// Unconnected closure inputs.
+const std::map<std::string, std::string> CLOSURE_ZERO = {
+    {"EDF", "EDF(0.0)"}, {"BSDF", "BSDF(vec3(0.0), vec3(1.0))"}, {"VDF", "BSDF(vec3(0.0), vec3(1.0))"}};
+const std::set<std::string> SUPPLIED = {"u_viewPosition", "u_numActiveLightSources", "u_lightData", "u_refractionTwoSided",
+                                        "u_worldMatrix", "u_worldInverseMatrix", "u_worldTransposeMatrix",
+                                        "u_worldInverseTransposeMatrix"};
+// Retina: 0 repeats, 2 mirrors, others clamp.
+const std::map<std::string, int> ADDRESS = {{"periodic", 0}, {"mirror", 2}, {"clamp", 1}, {"constant", 1}};
+// The one slot whose texels Retina keeps as stored; with baked inputs a material carries no more.
+const std::vector<std::string> MAP_SLOTS = {"metal_rugosidad"};
+const std::map<std::string, size_t> COUNT = {{"float", 1}, {"int", 1}, {"bool", 1}, {"vec2", 2},
+                                             {"vec3", 3},  {"vec4", 4}, {"mat3", 9}, {"mat4", 16}};
+const std::set<std::string> PLAIN = {"float", "int", "bool", "vec2", "vec3", "vec4", "mat3", "mat4"};
+
+/// A graph Retina cannot run yet. The message says what it needs.
+struct Unsupported : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+/// A MaterialX type with no GLSL type here.
+struct UnknownType : std::runtime_error {
+    explicit UnknownType(std::string const &type) : std::runtime_error("'" + type + "'") {}
+};
+
+bool IsWord(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+bool IsSpace(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+std::string Strip(std::string const &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && IsSpace(s[a])) {
+        ++a;
+    }
+    while (b > a && IsSpace(s[b - 1])) {
+        --b;
+    }
+    return s.substr(a, b - a);
+}
+
+std::string StripNewlines(std::string const &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && s[a] == '\n') {
+        ++a;
+    }
+    while (b > a && s[b - 1] == '\n') {
+        --b;
+    }
+    return s.substr(a, b - a);
+}
+
+bool StartsWith(std::string const &s, std::string const &prefix, size_t at = 0)
+{
+    return s.compare(at, prefix.size(), prefix) == 0;
+}
+
+std::string ReplaceAll(std::string s, std::string const &from, std::string const &to)
+{
+    for (size_t at = 0; (at = s.find(from, at)) != std::string::npos; at += to.size()) {
+        s.replace(at, from.size(), to);
+    }
+    return s;
+}
+
+std::string Join(std::vector<std::string> const &parts, std::string const &between)
+{
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        out += (i ? between : "") + parts[i];
+    }
+    return out;
+}
+
+std::vector<std::string> SplitChar(std::string const &s, char c)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || s[i] == c) {
+            parts.push_back(s.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    return parts;
+}
+
+std::vector<std::string> SplitSpace(std::string const &s)
+{
+    std::vector<std::string> parts;
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && IsSpace(s[i])) {
+            ++i;
+        }
+        size_t start = i;
+        while (i < s.size() && !IsSpace(s[i])) {
+            ++i;
+        }
+        if (i > start) {
+            parts.push_back(s.substr(start, i - start));
+        }
+    }
+    return parts;
+}
+
+/// The text without its comments, and without blanks at either end.
+std::string Bare(std::string const &item)
+{
+    std::string out;
+    size_t i = 0;
+    while (i < item.size()) {
+        if (StartsWith(item, "//", i)) {
+            size_t end = item.find('\n', i);
+            i = end == std::string::npos ? item.size() : end;
+        } else if (StartsWith(item, "/*", i) && item.find("*/", i + 2) != std::string::npos) {
+            i = item.find("*/", i + 2) + 2;
+        } else {
+            out += item[i++];
+        }
+    }
+    return Strip(out);
+}
+
+/// Top-level declarations of a GLSL source, in order. Comments stay attached to what follows them.
+std::vector<std::string> SplitItems(std::string const &src)
+{
+    std::vector<std::string> items;
+    const size_t n = src.size();
+    size_t i = 0, start = 0;
+    int depth = 0;
+    auto emit = [&](size_t end) {
+        const std::string t = StripNewlines(src.substr(start, end - start));
+        if (!Strip(t).empty()) {
+            items.push_back(t);
+        }
+        start = end;
+    };
+    auto firstOnLine = [&](size_t at) {
+        size_t j = at;
+        while (j > 0 && (src[j - 1] == ' ' || src[j - 1] == '\t')) {
+            --j;
+        }
+        return j > 0 && src[j - 1] == '\n';
+    };
+    while (i < n) {
+        const char c = src[i];
+        if (StartsWith(src, "//", i)) {
+            size_t end = src.find('\n', i);
+            i = end == std::string::npos ? n : end;
+            continue;
+        }
+        if (StartsWith(src, "/*", i)) {
+            size_t end = src.find("*/", i);
+            i = end == std::string::npos ? n : end + 2;
+            continue;
+        }
+        if (c == '#' && depth == 0 && (Strip(src.substr(start, i - start)).empty() || firstOnLine(i))) {
+            size_t j = i, e = 0;
+            while (true) {
+                e = src.find('\n', j);
+                e = e == std::string::npos ? n : e;
+                if (e == 0 || src[e - 1] != '\\' || e >= n) {
+                    break;
+                }
+                j = e + 1;
+            }
+            const std::string before = src.substr(start, i - start);
+            // Comments before a directive stay with it; anything else before it is its own item.
+            if (!Strip(before).empty() && !Bare(before).empty()) {
+                emit(i);
+            }
+            i = e;
+            emit(i);
+            continue;
+        }
+        if (c == '{' || c == '(') {
+            ++depth;
+        } else if (c == '}' || c == ')') {
+            --depth;
+            if (c == '}' && depth == 0) {
+                size_t j = i + 1;
+                while (j < n && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n')) {
+                    ++j;
+                }
+                if (j >= n || src[j] != ';') {
+                    ++i;
+                    emit(i);
+                    continue;
+                }
+            }
+        } else if (c == ';' && depth == 0) {
+            ++i;
+            emit(i);
+            continue;
+        }
+        ++i;
+    }
+    emit(n);
+    return items;
+}
+
+/// A reader over a string, for the few shapes this looks for in generated code.
+struct Cursor {
+    std::string const &s;
+    size_t i = 0;
+
+    bool Lit(const char *text)
+    {
+        const size_t n = std::strlen(text);
+        if (s.compare(i, n, text) != 0) {
+            return false;
+        }
+        i += n;
+        return true;
+    }
+    /// Any blanks; true if there was at least `least`.
+    bool Space(size_t least = 0)
+    {
+        size_t start = i;
+        while (i < s.size() && IsSpace(s[i])) {
+            ++i;
+        }
+        return i - start >= least;
+    }
+    void Blanks()
+    {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
+            ++i;
+        }
+    }
+    bool Word(std::string *out = nullptr)
+    {
+        size_t start = i;
+        while (i < s.size() && IsWord(s[i])) {
+            ++i;
+        }
+        if (out) {
+            *out = s.substr(start, i - start);
+        }
+        return i > start;
+    }
+    bool End() const { return i >= s.size(); }
+};
+
+/// Calls of the named functions become calls of `prefix` + name, and each whole word in `words` its replacement.
+std::string Rehost(std::string const &text, std::set<std::string> const &calls, std::string const &prefix,
+                   std::map<std::string, std::string> const &words = {})
+{
+    std::string out;
+    out.reserve(text.size() + text.size() / 16);
+    size_t i = 0;
+    while (i < text.size()) {
+        if (!IsWord(text[i]) || (i > 0 && IsWord(text[i - 1]))) {
+            out += text[i++];
+            continue;
+        }
+        size_t end = i;
+        while (end < text.size() && IsWord(text[end])) {
+            ++end;
+        }
+        const std::string word = text.substr(i, end - i);
+        auto swap = words.find(word);
+        if (swap != words.end()) {
+            out += swap->second;
+            i = end;
+            continue;
+        }
+        if (calls.count(word)) {
+            size_t after = end;
+            while (after < text.size() && IsSpace(text[after])) {
+                ++after;
+            }
+            if (after < text.size() && text[after] == '(') {
+                out += prefix + word + "(";
+                i = after + 1;
+                continue;
+            }
+        }
+        out += word;
+        i = end;
+    }
+    return out;
+}
+
+/// True if a call of one of the named functions is in the text.
+bool Calls(std::string const &text, std::set<std::string> const &names)
+{
+    return Rehost(text, names, "\x01") != text;
+}
+
+/// How many times the name stands in the text as a whole word.
+size_t CountWord(std::string const &text, std::string const &name)
+{
+    size_t count = 0;
+    for (size_t at = 0; (at = text.find(name, at)) != std::string::npos; at += name.size()) {
+        const bool left = at == 0 || !IsWord(text[at - 1]);
+        const bool right = at + name.size() >= text.size() || !IsWord(text[at + name.size()]);
+        count += left && right;
+    }
+    return count;
+}
+
+std::string CollapseSpace(std::string const &s)
+{
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (IsSpace(s[i])) {
+            out += ' ';
+            while (i + 1 < s.size() && IsSpace(s[i + 1])) {
+                ++i;
+            }
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
+/// The shortest decimal that reads back as the number, written the way gen_retina.py writes it.
+std::string Repr(double v)
+{
+    if (std::isnan(v)) {
+        return "nan";
+    }
+    if (std::isinf(v)) {
+        return v > 0 ? "inf" : "-inf";
+    }
+    if (v == 0.0) {
+        return std::signbit(v) ? "-0.0" : "0.0";
+    }
+    char buffer[64];
+    const auto end = std::to_chars(buffer, buffer + sizeof buffer, v, std::chars_format::scientific).ptr;
+    std::string text(buffer, end);
+    const bool negative = text[0] == '-';
+    if (negative) {
+        text.erase(0, 1);
+    }
+    const size_t e = text.find('e');
+    std::string digits = text.substr(0, e);
+    digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
+    const int exponent = std::atoi(text.c_str() + e + 1);
+    std::string out;
+    if (exponent < -4 || exponent >= 16) {
+        out = digits.substr(0, 1) + (digits.size() > 1 ? "." + digits.substr(1) : "");
+        char tail[16];
+        std::snprintf(tail, sizeof tail, "e%c%02d", exponent < 0 ? '-' : '+', std::abs(exponent));
+        out += tail;
+    } else if (exponent < 0) {
+        out = "0." + std::string(size_t(-exponent - 1), '0') + digits;
+    } else if (size_t(exponent) + 1 >= digits.size()) {
+        out = digits + std::string(size_t(exponent) + 1 - digits.size(), '0') + ".0";
+    } else {
+        out = digits.substr(0, size_t(exponent) + 1) + "." + digits.substr(size_t(exponent) + 1);
+    }
+    return (negative ? "-" : "") + out;
+}
+
+bool ParseFloat(std::string const &text, double *out)
+{
+    const std::string t = Strip(text);
+    if (t.empty()) {
+        return false;
+    }
+    char *end = nullptr;
+    *out = std::strtod(t.c_str(), &end);
+    return end == t.c_str() + t.size();
+}
+
+std::string Lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return s;
+}
+
+/// The value as a GLSL constant.
+std::string Literal(std::string const &glsl, mx::ValuePtr const &value)
+{
+    if (!value) {
+        return glsl + "(0)";
+    }
+    const std::string v = value->getValueString();
+    if (glsl == "bool") {
+        return Lower(v) == "true" ? "true" : "false";
+    }
+    if (glsl == "int") {
+        // A string input (a space, a property name): MaterialX reads it when it generates, the code does not.
+        const std::string t = Strip(v);
+        char *end = nullptr;
+        const long n = std::strtol(t.c_str(), &end, 10);
+        return !t.empty() && end == t.c_str() + t.size() ? std::to_string(n) : "0";
+    }
+    std::vector<std::string> parts;
+    for (std::string const &p : SplitChar(v, ',')) {
+        double number = 0.0;
+        if (!ParseFloat(p, &number)) {
+            throw std::runtime_error("could not convert string to float: '" + p + "'");
+        }
+        parts.push_back(Repr(number));
+    }
+    return glsl + "(" + Join(parts, ", ") + ")";
+}
+
+/// The floats that carry a value in a material's block; false for one that cannot change there.
+bool Numbers(std::string const &glsl, mx::ValuePtr const &value, std::vector<double> *out)
+{
+    const size_t count = COUNT.at(glsl);
+    out->clear();
+    if (!value) {
+        out->assign(count, 0.0);
+        return true;
+    }
+    const std::string v = value->getValueString();
+    if (glsl == "bool") {
+        out->push_back(Lower(v) == "true" ? 1.0 : 0.0);
+        return true;
+    }
+    for (std::string const &p : SplitChar(v, ',')) {
+        double number = 0.0;
+        if (!ParseFloat(p, &number)) {
+            return false;
+        }
+        out->push_back(number);
+    }
+    return out->size() == count;
+}
+
+/// The expression that reads a value of that type from the block of the material, from float `at` on.
+std::string Read(std::string const &glsl, size_t at)
+{
+    std::vector<std::string> f;
+    for (size_t j = 0; j < COUNT.at(glsl); ++j) {
+        f.push_back("mx_f(" + std::to_string(at + j) + "u)");
+    }
+    if (glsl == "float") {
+        return f[0];
+    }
+    if (glsl == "int") {
+        return "int(" + f[0] + ")";
+    }
+    if (glsl == "bool") {
+        return "(" + f[0] + " != 0.)";
+    }
+    return glsl + "(" + Join(f, ", ") + ")";
+}
+
+/// Moves every mx_f(<k>u) in the line `by` floats on: in a material's block the images come first.
+std::string ShiftReads(std::string const &line, size_t by)
+{
+    std::string out;
+    size_t i = 0;
+    while (i < line.size()) {
+        if (StartsWith(line, "mx_f(", i)) {
+            size_t j = i + 5;
+            while (j < line.size() && line[j] >= '0' && line[j] <= '9') {
+                ++j;
+            }
+            if (j > i + 5 && StartsWith(line, "u)", j)) {
+                out += "mx_f(" + std::to_string(std::stoull(line.substr(i + 5, j - i - 5)) + by) + "u)";
+                i = j + 2;
+                continue;
+            }
+        }
+        out += line[i++];
+    }
+    return out;
+}
+
+std::string Basename(std::string const &path)
+{
+    const size_t cut = path.find_last_of("/\\");
+    return cut == std::string::npos ? path : path.substr(cut + 1);
+}
+
+/// Removes the blocks of a generated surface that gather environment light and environment refraction. Retina traces
+/// those rays itself, and the blocks would only add zero (the environment functions return zero here) at a large
+/// compile cost.
+struct Stripper {
+    bool transmission = true, indirect = true;
+    size_t nTransmission = 0, nIndirect = 0;
+
+    std::string operator()(std::string text)
+    {
+        if (transmission) {
+            // This one is not a scope of its own: it runs from its comment to the line that adds its response.
+            const std::string marker = "// Calculate the BSDF transmission for viewing direction\n";
+            size_t from = 0;
+            while (true) {
+                const size_t at = text.find(marker, from);
+                if (at == std::string::npos) {
+                    break;
+                }
+                size_t start = at;
+                while (start > from && (text[start - 1] == ' ' || text[start - 1] == '\t')) {
+                    --start;
+                }
+                size_t end = std::string::npos;
+                for (size_t p = at + marker.size(); (p = text.find(".color += ", p)) != std::string::npos; ++p) {
+                    Cursor c{text, p + 10};
+                    if (p > 0 && IsWord(text[p - 1]) && c.Word() && c.Lit(".response;\n")) {
+                        end = c.i;
+                        break;
+                    }
+                }
+                if (end == std::string::npos) {
+                    from = at + marker.size();
+                    continue;
+                }
+                text.erase(start, end - start);
+                ++nTransmission;
+                from = start;
+            }
+        }
+        if (!indirect) {
+            return text;
+        }
+        const std::string open = "ClosureData closureData = ClosureData(CLOSURE_TYPE_INDIRECT";
+        size_t at = 0;
+        while (true) {
+            size_t found = text.find(open, at);
+            if (found == std::string::npos) {
+                return text;
+            }
+            size_t brace = found;
+            while (brace > at && IsSpace(text[brace - 1])) {
+                --brace;
+            }
+            const bool whole = found + open.size() >= text.size() || !IsWord(text[found + open.size()]);
+            if (!whole || brace == 0 || brace <= at || text[brace - 1] != '{') {
+                if (whole && brace > 0 && brace == at && text[brace - 1] == '{') {
+                    // The brace is the first character searched: fall through to take it.
+                } else {
+                    at = found + open.size();
+                    continue;
+                }
+            }
+            const size_t start = brace - 1;
+            int depth = 0;
+            size_t i = start;
+            for (; i < text.size(); ++i) {
+                if (text[i] == '{') {
+                    ++depth;
+                } else if (text[i] == '}' && --depth == 0) {
+                    break;
+                }
+            }
+            ++nIndirect;
+            text.erase(start, i + 1 - start);
+            at = start;
+        }
+    }
+};
+
+/// The image nodes get their address modes and default colour as arguments, which the renderer of MaterialX's own
+/// GLSL applies as sampler state. Here the lookup itself applies them.
+std::string ImageNodes(std::string const &text)
+{
+    std::string out;
+    size_t i = 0;
+    const std::string head = "void mx_image_";
+    while (true) {
+        const size_t at = text.find(head, i);
+        if (at == std::string::npos) {
+            return out + text.substr(i);
+        }
+        Cursor c{text, at + head.size()};
+        size_t end = std::string::npos;
+        if (c.Word() && c.Lit("(")) {
+            const size_t close = text.find(')', c.i);
+            if (close != std::string::npos) {
+                c.i = close + 1;
+                c.Space();
+                if (c.Lit("{")) {
+                    const size_t brace = text.find('}', c.i);
+                    end = brace == std::string::npos ? brace : brace + 1;
+                }
+            }
+        }
+        if (end == std::string::npos) {
+            out += text.substr(i, at + head.size() - i);
+            i = at + head.size();
+            continue;
+        }
+        std::string node = text.substr(at, end - at), kind;
+        for (size_t p = 0; p < node.size() && kind.empty(); ++p) {
+            if (!IsWord(node[p]) || (p > 0 && IsWord(node[p - 1]))) {
+                continue;
+            }
+            Cursor w{node, p};
+            std::string word;
+            w.Word(&word);
+            if ((word == "float" || word == "vec2" || word == "vec3" || word == "vec4") && w.Space(1) && w.Lit("defaultval") &&
+                (w.End() || !IsWord(node[w.i]))) {
+                kind = word;
+            }
+        }
+        if (kind.empty()) {
+            throw std::runtime_error("an image node without a default value: " + node.substr(0, 60));
+        }
+        const std::string d = kind == "float" ? "vec4(defaultval)" : kind == "vec2" ? "vec4(defaultval, 0., 1.)"
+                            : kind == "vec3" ? "vec4(defaultval, 1.)" : "defaultval";
+        out += text.substr(i, at - i) + ReplaceAll(node, "mx_retina_texture(tex_sampler, uv)",
+                                                   "mx_retina_image(tex_sampler, uv, uaddressmode, vaddressmode, " + d + ")");
+        i = end;
+    }
+}
+
+/// Splits at the commas that are not inside brackets.
+std::vector<std::string> Arguments(std::string const &s)
+{
+    std::vector<std::string> parts;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '(') {
+            ++depth;
+        } else if (s[i] == ')') {
+            --depth;
+        } else if (s[i] == ',' && depth == 0) {
+            parts.push_back(Strip(s.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    parts.push_back(Strip(s.substr(start)));
+    return parts;
+}
+
+/// A surface program that ends in one call of a surface node, then the copy of its colour to the output and the
+/// return: where that call starts, the node function and its arguments but the last.
+bool SurfaceTail(std::string const &body, size_t *start, std::string *function, std::string *arguments)
+{
+    std::vector<size_t> lines;      // where each of the last four lines starts
+    size_t end = body.size();
+    for (int k = 0; k < 4; ++k) {
+        if (end == 0) {
+            return false;
+        }
+        const size_t nl = body.rfind('\n', end - 1);
+        if (nl == std::string::npos) {
+            return false;
+        }
+        lines.push_back(nl + 1);
+        end = nl;
+    }
+    auto line = [&](int k) { return body.substr(lines[k], (k == 0 ? body.size() : lines[k - 1] - 1) - lines[k]); };
+    if (line(0) != "}") {
+        return false;
+    }
+    {
+        const std::string l = line(1);
+        Cursor c{l};
+        c.Blanks();
+        if (!(c.Lit("return vec4(") && c.Word() && c.Lit(");") && c.End())) {
+            return false;
+        }
+    }
+    std::string var;
+    {
+        const std::string l = line(2);
+        Cursor c{l};
+        c.Blanks();
+        if (!(c.Word() && c.Lit(" = vec4(") && c.Word(&var) && c.Lit(".color, 1.0);") && c.End())) {
+            return false;
+        }
+    }
+    const std::string l = line(3);
+    Cursor c{l};
+    c.Blanks();
+    if (!(c.Word(function) && c.Lit("("))) {
+        return false;
+    }
+    const std::string tail = ", " + var + ");";
+    if (l.size() < c.i + tail.size() || l.compare(l.size() - tail.size(), tail.size(), tail) != 0) {
+        return false;
+    }
+    *arguments = l.substr(c.i, l.size() - tail.size() - c.i);
+    *start = lines[3] - 1;
+    return true;
+}
+
+std::string JsonString(std::string const &s)
+{
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (static_cast<unsigned char>(c) < 0x20) {
+            char buffer[8];
+            std::snprintf(buffer, sizeof buffer, "\\u%04x", c);
+            out += buffer;
+        } else {
+            out += c;
+        }
+    }
+    return out + "\"";
+}
+
+std::string FirstLine(std::string const &s)
+{
+    return s.substr(0, std::min(s.find('\n'), size_t(200))).substr(0, 200);
+}
+
+} // namespace
+
+Result Generate(std::vector<Spec> const &specs, Options const &options)
+{
+    Result result;
+    mx::DocumentPtr stdlib = mx::createDocument();
+    mx::loadLibraries({"libraries"}, options.search, stdlib);
+    mx::ShaderGeneratorPtr gen = mx::VkShaderGenerator::create();
+    mx::DefaultColorManagementSystemPtr cms = mx::DefaultColorManagementSystem::create(gen->getTarget());
+    cms->loadLibrary(stdlib);
+    gen->setColorManagementSystem(cms);
+    // Values that carry a unit are converted to the scene's.
+    mx::UnitSystemPtr units = mx::UnitSystem::create(gen->getTarget());
+    mx::UnitConverterRegistryPtr registry = mx::UnitConverterRegistry::create();
+    for (const char *kind : {"distance", "angle"}) {
+        mx::UnitTypeDefPtr unitType = stdlib->getUnitTypeDef(kind);
+        registry->addUnitConverter(unitType, mx::LinearUnitConverter::create(unitType));
+    }
+    units->loadLibrary(stdlib);
+    units->setUnitConverterRegistry(registry);
+    gen->setUnitSystem(units);
+    mx::GenContext context(gen), surfaceContext(gen);
+    for (mx::GenContext *c : {&context, &surfaceContext}) {
+        c->registerSourceCodeSearchPath(options.search);
+        c->getOptions().targetColorSpaceOverride = "lin_rec709";
+        c->getOptions().targetDistanceUnit = options.distanceUnit;
+    }
+    // Surface shaders: one light whose direction Retina sets, no environment. The generated code is then
+    // f(V, L) cos + emission.
+    surfaceContext.getOptions().hwSpecularEnvironmentMethod = mx::SPECULAR_ENVIRONMENT_NONE;
+    surfaceContext.getOptions().hwMaxActiveLightSources = 1;
+
+    Stripper strip;
+    strip.transmission = std::find(options.keep.begin(), options.keep.end(), "TRANSMISSION") == options.keep.end();
+    strip.indirect = std::find(options.keep.begin(), options.keep.end(), "INDIRECT") == options.keep.end();
+    const std::set<std::string> derivatives = {"dFdx", "dFdy", "fwidth"};
+    const std::set<std::string> lookups = {"texture", "textureLod", "textureSize"};
+
+    std::vector<std::string> shared, macros, bodies, kinds;
+    std::set<std::string> seen;
+    std::vector<std::pair<std::string, std::string>> geomprops;     // name in the vertex data, GLSL type; in order of first use
+    std::vector<Program> &programs = result.programs;
+    for (size_t k = 0; k < specs.size(); ++k) {
+        Spec const &spec = specs[k];
+        const std::string label = spec.path + "::" + spec.element;
+        Program program;
+        program.program = unsigned(k + 1);
+        program.file = spec.path;
+        program.element = spec.element;
+        try {
+            mx::DocumentPtr doc = mx::createDocument();
+            if (spec.document) {
+                doc->copyContentFrom(spec.document);
+            } else {
+                mx::readFromXmlFile(doc, spec.path, options.search);
+            }
+            doc->importLibrary(stdlib);
+            mx::ElementPtr elem = doc->getDescendant(spec.element);
+            if (!elem) {
+                throw Unsupported(label + ": no such element");
+            }
+            mx::TypedElementPtr typed = elem->asA<mx::TypedElement>();
+            if (!typed) {
+                throw std::runtime_error(label + ": an element without a type");
+            }
+            const std::string type = typed->getType();
+            const bool surface = type == "surfaceshader" || type == "material";
+            if (!surface && !GLSL_TYPE.count(type)) {
+                throw Unsupported(label + ": output of type " + type + "; only patterns and surface shaders so far");
+            }
+            mx::ShaderPtr shader = gen->generate("p" + std::to_string(k), elem, surface ? surfaceContext : context);
+            const std::string src = ReplaceAll(shader->getSourceCode(mx::Stage::PIXEL), "\r\n", "\n");
+            const mx::ShaderStage &stage = shader->getStage(mx::Stage::PIXEL);
+            if (Calls(src, derivatives)) {
+                program.needs.push_back("derivatives");
+            }
+            std::vector<std::string> consts, privates;
+            for (auto const &block : stage.getUniformBlocks()) {
+                const mx::VariableBlock &b = *block.second;
+                for (size_t j = 0; j < b.size(); ++j) {
+                    const mx::ShaderPort *u = b[j];
+                    const std::string t = u->getType().getName();
+                    if (t == "filename") {
+                        Image image;
+                        image.name = u->getVariable();
+                        image.file = u->getValue() ? u->getValue()->getValueString() : std::string();
+                        image.path = u->getPath();
+                        program.images.push_back(image);
+                        continue;
+                    }
+                    if (block.first != "PublicUniforms") {
+                        privates.push_back(u->getVariable());
+                        continue;
+                    }
+                    auto closure = CLOSURE_ZERO.find(t);
+                    if (closure != CLOSURE_ZERO.end()) {
+                        consts.push_back("  const " + t + " " + u->getVariable() + " = " + closure->second + ";");
+                        continue;
+                    }
+                    auto known = GLSL_TYPE.find(t);
+                    if (known == GLSL_TYPE.end()) {
+                        throw UnknownType(t);
+                    }
+                    const std::string glsl = known->second;
+                    std::vector<double> values;
+                    if (options.bake || !Numbers(glsl, u->getValue(), &values)) {
+                        // Baked in, or a string that only MaterialX's generator reads.
+                        consts.push_back("  const " + glsl + " " + u->getVariable() + " = " + Literal(glsl, u->getValue()) + ";");
+                        continue;
+                    }
+                    program.inputs.push_back({u->getVariable(), u->getPath(), t, program.defaults.size(), values.size()});
+                    consts.push_back("  " + glsl + " " + u->getVariable() + " = " + Read(glsl, program.defaults.size()) + ";");
+                    program.defaults.insert(program.defaults.end(), values.begin(), values.end());
+                }
+            }
+            std::vector<std::string> geometry;
+            const mx::VariableBlock &vd = stage.getInputBlock("VertexData");
+            for (size_t j = 0; j < vd.size(); ++j) {
+                const std::string name = vd[j]->getVariable(), typeName = vd[j]->getType().getName();
+                auto known = GLSL_TYPE.find(typeName);
+                if (known == GLSL_TYPE.end()) {
+                    throw UnknownType(typeName);
+                }
+                const std::string glsl = known->second;
+                if (StartsWith(name, "i_geomprop_")) {
+                    // A named value of the geometry. Retina carries one set of texture coordinates, under the names in
+                    // uvNames; any other name is a value the geometry does not have, and the node then gives its default.
+                    const std::string prop = name.substr(11);
+                    auto had = std::find_if(geomprops.begin(), geomprops.end(), [&](auto const &g) { return g.first == name; });
+                    if (had == geomprops.end()) {
+                        geomprops.emplace_back(name, glsl);
+                    } else if (had->second != glsl) {
+                        throw Unsupported(label + ": geometry value " + prop + " is read as two types");
+                    }
+                    std::string value;
+                    if (glsl == "vec2" && std::find(options.uvNames.begin(), options.uvNames.end(), prop) != options.uvNames.end()) {
+                        value = "g.tex";
+                    } else {
+                        mx::InputPtr given;
+                        for (mx::ElementPtr e : doc->traverseTree()) {
+                            if (e->getCategory() != "geompropvalue") {
+                                continue;
+                            }
+                            mx::InterfaceElementPtr node = e->asA<mx::InterfaceElement>();
+                            mx::ValuePtr named = node ? node->getInputValue("geomprop") : nullptr;
+                            if (named && named->getValueString() == prop) {
+                                given = node->getInput("default");
+                                break;
+                            }
+                        }
+                        value = Literal(glsl, given ? given->getValue() : nullptr);
+                    }
+                    geometry.push_back("  vd." + name + " = " + value + ";");
+                    program.geomprops.push_back({prop, typeName, value == "g.tex"});
+                    continue;
+                }
+                auto supplied = std::find_if(GEOMETRY.begin(), GEOMETRY.end(), [&](auto const &g) { return g.first == name; });
+                if (supplied == GEOMETRY.end()) {
+                    throw Unsupported(label + ": needs geometry input " + name + ", which Retina does not supply yet");
+                }
+                if ((name == "texcoord_0" ? "vec2" : "vec3") != glsl) {
+                    throw Unsupported(label + ": " + name + " is " + glsl + " here");
+                }
+            }
+            std::string body, resultType, resultName;
+            bool hasBody = false;
+            std::vector<std::pair<std::string, std::string>> mine;
+            std::vector<std::string> myMacros;
+            for (std::string const &item : SplitItems(src)) {
+                const std::string b = Bare(item);
+                if (StartsWith(b, "#version") || StartsWith(b, "#pragma")) {
+                    continue;
+                }
+                {
+                    Cursor c{b};
+                    if (c.Lit("layout") && c.Space() && c.Lit("(")) {
+                        for (size_t p = 0; p < b.size(); ++p) {
+                            if (!StartsWith(b, "out", p) || (p > 0 && IsWord(b[p - 1]))) {
+                                continue;
+                            }
+                            Cursor o{b, p + 3};
+                            std::string t, n;
+                            if (o.Space(1) && o.Word(&t) && o.Space(1) && o.Word(&n) && o.Space() && o.Lit(";")) {
+                                resultType = t;
+                                resultName = n;
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                {
+                    Cursor c{b};
+                    if (c.Lit("void") && c.Space(1) && c.Lit("main") && c.Space() && c.Lit("(") && c.Space() && c.Lit(")")) {
+                        body = b.substr(b.find('{') + 1, b.rfind('}') - b.find('{') - 1);
+                        hasBody = true;
+                        continue;
+                    }
+                }
+                {
+                    // Retina's own, below.
+                    Cursor a{b}, l{b};
+                    if ((a.Lit("int") && a.Space(1) && a.Lit("numActiveLightSources") && a.Space() && a.Lit("(")) ||
+                        (l.Lit("void") && l.Space(1) && l.Lit("sampleLightSource") && l.Space() && l.Lit("("))) {
+                        continue;
+                    }
+                }
+                const std::string key = CollapseSpace(b);
+                if (seen.count(key)) {
+                    continue;
+                }
+                Cursor c{b};
+                std::string macro;
+                if (c.Lit("#define") && c.Space(1) && c.Word(&macro)) {
+                    myMacros.push_back(macro);
+                }
+                mine.emplace_back(key, item);
+            }
+            if (!hasBody || resultType.empty()) {
+                throw Unsupported(label + ": generated shader has no main or no output");
+            }
+            if (options.bake && program.images.size() > MAP_SLOTS.size()) {
+                throw Unsupported(label + ": " + std::to_string(program.images.size()) + " images; with baked inputs a material carries " +
+                                  std::to_string(MAP_SLOTS.size()));
+            }
+            std::vector<std::string> tex;
+            for (size_t j = 0; j < program.images.size(); ++j) {
+                Image &s = program.images[j];
+                mx::ElementPtr node = s.path.empty() ? nullptr : doc->getDescendant(s.path.substr(0, s.path.rfind('/')));
+                mx::InterfaceElementPtr reads = node ? node->asA<mx::InterfaceElement>() : nullptr;
+                auto mode = [&](const char *input) {
+                    mx::ValuePtr v = reads ? reads->getInputValue(input) : nullptr;
+                    const std::string name = v && !v->getValueString().empty() ? v->getValueString() : "periodic";
+                    auto known = ADDRESS.find(name);
+                    return known == ADDRESS.end() ? 0 : known->second;
+                };
+                s.bordes = mode("uaddressmode") | (mode("vaddressmode") << 2);
+                if (options.bake) {
+                    s.slot = MAP_SLOTS[j];
+                    tex.push_back("  MxTex " + s.name + " = MxTex(mapas_de(g.mat)." + s.slot + ", " + std::to_string(s.bordes) + "u);");
+                } else {
+                    s.index = int(j);
+                    tex.push_back("  MxTex " + s.name + " = MxTex(mx_img(" + std::to_string(j) + "u), " + std::to_string(s.bordes) + "u);");
+                }
+            }
+            if (!options.bake) {
+                // In a material's block the images come first, two words each.
+                for (std::string &c : consts) {
+                    c = ShiftReads(c, 2 * program.images.size());
+                }
+            }
+            for (std::string const &name : privates) {
+                if (!SUPPLIED.count(name) && CountWord(src, name) > 1) {
+                    throw Unsupported(label + ": needs " + name + ", which Retina does not supply yet");
+                }
+            }
+            for (auto const &entry : mine) {      // only a program that is accepted adds its declarations
+                if (seen.insert(entry.first).second) {
+                    shared.push_back(entry.second);
+                }
+            }
+            macros.insert(macros.end(), myMacros.begin(), myMacros.end());
+            std::vector<std::string> fn = {"// Program " + std::to_string(k) + ": " + Basename(spec.path) + " " + spec.element,
+                                           "vec4 mtlx_p" + std::to_string(k) + "(Golpe g) {"};
+            fn.insert(fn.end(), geometry.begin(), geometry.end());
+            fn.insert(fn.end(), consts.begin(), consts.end());
+            fn.insert(fn.end(), tex.begin(), tex.end());
+            fn.push_back("  " + resultType + " " + resultName + ";");
+            fn.push_back(StripNewlines(body));
+            fn.push_back(resultType == "vec4" ? "  return vec4(" + resultName + ");" : "  return " + resultName + ";");
+            fn.push_back("}");
+            bodies.push_back(Join(fn, "\n"));
+            program.kind = surface ? "surface" : "pattern";
+            program.type = type;
+            kinds.push_back(program.kind);
+            programs.push_back(program);
+        } catch (std::exception const &e) {
+            Program skipped;
+            skipped.program = unsigned(k + 1);
+            skipped.file = spec.path;
+            skipped.element = spec.element;
+            skipped.skipped = FirstLine(e.what());
+            skipped.error = dynamic_cast<const Unsupported *>(&e) ? "Unsupported" : dynamic_cast<const UnknownType *>(&e) ? "KeyError" : "Exception";
+            bodies.push_back("// Program " + std::to_string(k) + ": " + Basename(spec.path) + " " + spec.element + ": not generated (" +
+                             skipped.skipped + ")\nvec4 mtlx_p" + std::to_string(k) + "(Golpe g) { return vec4(1., 0., 1., 1.); }");
+            kinds.push_back("none");
+            programs.push_back(skipped);
+        }
+    }
+
+    std::string vertexData = "struct MxVd {";
+    for (auto const &g : GEOMETRY) {
+        vertexData += std::string(" ") + (g.first == "texcoord_0" ? "vec2" : "vec3") + " " + g.first + ";";
+    }
+    for (auto const &g : geomprops) {
+        vertexData += " " + g.second + " " + g.first + ";";
+    }
+    vertexData += " };";
+    std::vector<std::string> text = {
+        "// Generated by gen_retina.py from MaterialX " + mx::getVersionString() + ". Do not edit.",
+        "struct MxTex { uint64_t dir; uint bordes; };",
+        "// The inputs of the program of the material that was hit: its images (two words each), then its numbers.",
+        "layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer MxDatos { uint d[]; };",
+        "uint64_t g_mx_dat = 0ul;",
+        "float mx_f(uint k) { return g_mx_dat == 0ul ? 0. : uintBitsToFloat(MxDatos(g_mx_dat).d[k]); }",
+        "uint64_t mx_img(uint j) { return g_mx_dat == 0ul ? 0ul : (uint64_t(MxDatos(g_mx_dat).d[2u * j + 1u]) << 32) | uint64_t(MxDatos(g_mx_dat).d[2u * j]); }",
+        "// Tangent along u (or v) from the triangle edges and their UV steps, made perpendicular to the shading normal.",
+        "vec3 mx_retina_tangent(Golpe g, bool v) {",
+        "  float det = g.dt1.x * g.dt2.y - g.dt2.x * g.dt1.y;",
+        "  vec3 t = v ? g.e2 * g.dt1.x - g.e1 * g.dt2.x : g.e1 * g.dt2.y - g.e2 * g.dt1.y;",
+        "  t = (det < 0. ? -t : t); t -= g.ns * dot(t, g.ns);",
+        "  return dot(t, t) > 0. ? normalize(t) : vec3(0.);",
+        "}",
+        "// What MaterialX calls the vertex data, filled from the hit before a program runs. Its node graphs read it as a global.",
+        "// What a MaterialX surface shader reads from its renderer: where the eye is and how many lights there are.",
+        "vec3 u_viewPosition; int u_numActiveLightSources = 0; const bool u_refractionTwoSided = false;",
+        "// Object to world of the instance that was hit, for the nodes that change space.",
+        "mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;",
+        "vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g;",
+        vertexData,
+        "MxVd vd;",
+        "// Texels as stored, filtered at the base level; the colour transform is MaterialX code that runs after, as in the reference.",
+        "vec4 mx_retina_texture(MxTex t, vec2 uv) { return t.dir == 0ul ? vec4(0.) : vec4(muestra(t.dir, t.bordes, uv, vec2(0.), false), 1.); }",
+        "vec4 mx_retina_textureLod(MxTex t, vec2 uv, float lod) { return mx_retina_texture(t, uv); }",
+        "ivec2 mx_retina_size(MxTex t) { return CON_IMAGENES_VK ? ivec2(uint(t.dir >> 48), uint(t.dir >> 32) & 65535u) : ivec2(Uints(t.dir).d[0], Uints(t.dir).d[1]); }",
+        "// An image node: address modes are MaterialX's (0 constant, 1 clamp, 2 periodic, 3 mirror). Outside a constant edge, or with no image, the default.",
+        "// The coordinate is folded here so that a repeating lookup reads the right texels, whichever way Retina holds its images.",
+        "float mx_retina_eje(float t, int m, int n) {",
+        "  if (m == 2) return t;",
+        "  if (m == 3) t = 1. - abs(2. * fract(.5 * t) - 1.);",
+        "  float h = .5 / float(n); return clamp(t, h, 1. - h);",
+        "}",
+        "vec4 mx_retina_image(MxTex t, vec2 uv, int ua, int va, vec4 d) {",
+        "  if (t.dir == 0ul || (ua == 0 && (uv.x < 0. || uv.x > 1.)) || (va == 0 && (uv.y < 0. || uv.y > 1.))) return d;",
+        "  ivec2 n = mx_retina_size(t); uv = vec2(mx_retina_eje(uv.x, ua, n.x), mx_retina_eje(uv.y, va, n.y));",
+        "  return CON_IMAGENES_VK ? nativa(t.dir, uv, 0.) : vec4(muestra(t.dir, 0u, uv, vec2(0.), false), 1.);",
+        "}",
+        "ivec2 mx_retina_textureSize(MxTex t, int lod) { return t.dir == 0ul ? ivec2(1) : max(mx_retina_size(t) >> lod, ivec2(1)); }",
+        "// A path tracer has no screen-space derivatives. These stand in until the hit record carries the footprint of each input.",
+        "float mx_retina_dFdx(float x) { return 0.; } vec2 mx_retina_dFdx(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdx(vec3 x) { return vec3(0.); }",
+        "float mx_retina_dFdy(float x) { return 0.; } vec2 mx_retina_dFdy(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdy(vec3 x) { return vec3(0.); }",
+        "// The specification defines round as floor(in + 0.5). GLSL leaves the direction at one half to the driver.",
+        "float mx_retina_round(float x) { return floor(x + .5); } vec2 mx_retina_round(vec2 x) { return floor(x + .5); } vec3 mx_retina_round(vec3 x) { return floor(x + .5); } vec4 mx_retina_round(vec4 x) { return floor(x + .5); }",
+        "float mx_retina_fwidth(float x) { return 0.; } vec2 mx_retina_fwidth(vec2 x) { return vec2(0.); } vec3 mx_retina_fwidth(vec3 x) { return vec3(0.); }",
+        ""};
+    const std::string lights = "// The one light of a surface shader is the direction Retina asks about, with radiance 1.\n"
+                               "LightData u_lightData[1];\n"
+                               "int numActiveLightSources() { return u_numActiveLightSources; }\n"
+                               "void sampleLightSource(LightData light, vec3 position, out lightshader result) { result.intensity = vec3(1.); result.direction = g_mtlx_L; }";
+    for (std::string &item : shared) {      // right after the type they need, before any node graph that loops over lights
+        if (StartsWith(Bare(item), "struct LightData")) {
+            item += "\n\n" + lights;
+            break;
+        }
+    }
+    auto rehost = [&](std::string const &code, bool withLookups) {
+        std::set<std::string> calls = derivatives;
+        calls.insert("round");
+        if (withLookups) {
+            calls.insert(lookups.begin(), lookups.end());
+        }
+        return Rehost(code, calls, "mx_retina_", withLookups ? std::map<std::string, std::string>{{"sampler2D", "MxTex"}}
+                                                              : std::map<std::string, std::string>{});
+    };
+    text.push_back(ImageNodes(rehost(strip(Join(shared, "\n\n")), true)));
+    text.push_back("");
+
+    // A surface program that ends in one call of a surface node (standard_surface and the like) is split there: the
+    // program only fills that call's arguments, once per hit, and the call itself is shared by every program that uses
+    // the node. The driver compiles a copy of the response code at each place the tracer asks for it, so this keeps that
+    // cost per node type and not per material. Other surface programs (their own closure graphs) are evaluated whole.
+    std::map<std::string, std::vector<std::string>> signatures;
+    for (std::string const &item : shared) {
+        const std::string b = Bare(item);
+        Cursor c{b};
+        std::string name;
+        if (c.Lit("void") && c.Space(1) && c.Word(&name) && c.Space() && c.Lit("(")) {
+            const size_t close = b.find(')', c.i);
+            if (close != std::string::npos) {
+                std::vector<std::string> parameters;
+                for (std::string const &q : SplitChar(b.substr(c.i, close - c.i), ',')) {
+                    parameters.push_back(Strip(q));
+                }
+                signatures[name] = parameters;
+            }
+        }
+    }
+    struct Kind {
+        bool node;
+        std::string function;
+        size_t program;
+    };
+    std::vector<Kind> types;
+    std::map<size_t, size_t> typeOf, same;
+    std::vector<std::string> nodeOrder;
+    std::map<std::string, std::vector<std::vector<std::string>>> nodes;
+    // Materials whose graphs differ only in the values of their inputs get the same code, and are compiled once.
+    std::map<std::string, size_t> canon;
+    for (size_t k = 0; k < bodies.size(); ++k) {
+        if (kinds[k] == "none") {
+            continue;
+        }
+        std::string body = bodies[k];
+        if (StartsWith(body, "// Program")) {
+            body.erase(0, body.find('\n') + 1);
+        }
+        same[k] = canon.emplace(ReplaceAll(body, "mtlx_p" + std::to_string(k) + "(", "mtlx_pX("), k).first->second;
+    }
+    for (size_t k = 0; k < bodies.size(); ++k) {
+        auto twin = same.find(k);
+        if (twin != same.end() && twin->second != k) {
+            if (kinds[k] == "surface") {
+                typeOf[k] = typeOf[twin->second];
+            }
+            bodies[k] = "// Program " + std::to_string(k) + ": the code of program " + std::to_string(twin->second);
+            programs[k].sameAs = unsigned(twin->second + 1);
+            continue;
+        }
+        std::string body = strip(rehost(bodies[k], false));
+        if (kinds[k] == "surface") {
+            size_t start = 0;
+            std::string function, arguments;
+            bool split = false;
+            if (SurfaceTail(body, &start, &function, &arguments)) {
+                auto sig = signatures.find(function);
+                if (sig != signatures.end() && !sig->second.empty()) {
+                    std::vector<std::vector<std::string>> parameters;
+                    for (size_t q = 0; q + 1 < sig->second.size(); ++q) {
+                        parameters.push_back(SplitSpace(sig->second[q]));
+                    }
+                    const std::vector<std::string> last = SplitSpace(sig->second.back());
+                    split = last.size() >= 2 && last[0] == "out" && last[1] == "surfaceshader" &&
+                            std::all_of(parameters.begin(), parameters.end(), [](auto const &q) { return q.size() == 2 && PLAIN.count(q[0]); }) &&
+                            Arguments(arguments).size() == parameters.size();
+                    if (split) {
+                        if (!nodes.count(function)) {
+                            nodes[function] = parameters;
+                            nodeOrder.push_back(function);
+                            types.push_back({true, function, 0});
+                        }
+                        for (size_t t = 0; t < types.size(); ++t) {
+                            if (types[t].node && types[t].function == function) {
+                                typeOf[k] = t;
+                            }
+                        }
+                        body = body.substr(0, start) + "\n  g_mxa_" + function + " = MxA_" + function + "(" + arguments + ");\n}";
+                        const std::string was = "vec4 mtlx_p" + std::to_string(k) + "(Golpe g)";
+                        const size_t at = body.find(was);
+                        if (at != std::string::npos) {
+                            body.replace(at, 4, "void");
+                        }
+                        programs[k].node = function;
+                    }
+                }
+            }
+            if (!split) {
+                types.push_back({false, std::string(), k});
+                typeOf[k] = types.size() - 1;
+            }
+        }
+        bodies[k] = body;
+    }
+    for (std::string const &f : nodeOrder) {
+        std::string fields;
+        for (auto const &q : nodes[f]) {
+            fields += (fields.empty() ? "" : " ") + q[0] + " " + q[1] + ";";
+        }
+        text.push_back("struct MxA_" + f + " { " + fields + " };\nMxA_" + f + " g_mxa_" + f + ";");
+    }
+    text.insert(text.end(), bodies.begin(), bodies.end());
+    text.push_back("");
+    text.push_back("// The response of the surface at this hit, for the view and light set in the globals. `t` is the kind of surface.");
+    text.push_back("vec3 mtlx_surface(uint t) {");
+    text.push_back("  switch (t) {");
+    for (size_t j = 0; j < types.size(); ++j) {
+        if (types[j].node) {
+            std::vector<std::string> fields;
+            for (auto const &q : nodes[types[j].function]) {
+                fields.push_back("g_mxa_" + types[j].function + "." + q[1]);
+            }
+            text.push_back("    case " + std::to_string(j) + "u: { surfaceshader r = surfaceshader(vec3(0.0), vec3(0.0)); " + types[j].function + "(" +
+                           Join(fields, ", ") + ", r); return r.color; }");
+        } else {
+            text.push_back("    case " + std::to_string(j) + "u: return mtlx_p" + std::to_string(types[j].program) + "(g_mtlx_g).rgb;");
+        }
+    }
+    text.insert(text.end(), {"  }", "  return vec3(0.);", "}"});
+    text.push_back("// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.");
+    text.push_back("void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {");
+    {
+        std::vector<std::string> fields;
+        for (auto const &g : GEOMETRY) {
+            fields.push_back(g.second);
+        }
+        for (auto const &g : geomprops) {
+            fields.push_back(g.second + "(0)");
+        }
+        text.push_back("  vd = MxVd(" + Join(fields, ", ") + ");");
+    }
+    text.push_back("  u_worldMatrix = mat4(g.o2w); u_worldMatrix[3] = vec4(g.p - g.o2w * g.pr, 1.); u_worldInverseMatrix = inverse(u_worldMatrix);");
+    text.push_back("  u_worldTransposeMatrix = transpose(u_worldMatrix); u_worldInverseTransposeMatrix = transpose(u_worldInverseMatrix);");
+    text.push_back("  u_viewPosition = g.p - d;   // where the ray came from: a pattern that asks for the view direction gets the ray's");
+    text.push_back("  uint mx_donde = floatBitsToUint(T_._fin.x); g_mx_dat = 0ul;");
+    text.push_back("  if (mx_donde != 0u) { uint64_t tabla = T_.mats + uint64_t(mx_donde); uint sitio = MxDatos(tabla).d[g.mat]; if (sitio != 0u) g_mx_dat = tabla + 4ul * uint64_t(sitio); }");
+    text.push_back("  uint t = 0u;");
+    text.push_back("  switch (k) {");
+    for (size_t k = 0; k < kinds.size(); ++k) {
+        auto twin = same.find(k);
+        const std::string c = std::to_string(twin == same.end() ? k : twin->second), n = std::to_string(k);
+        if (kinds[k] != "surface") {
+            text.push_back("    case " + n + "u: s.base = mtlx_p" + c + "(g).rgb; return;");
+        } else if (types[typeOf[k]].node) {
+            text.push_back("    case " + n + "u: mtlx_p" + c + "(g); t = " + std::to_string(typeOf[k]) + "u; break;");
+        } else {
+            text.push_back("    case " + n + "u: t = " + std::to_string(typeOf[k]) + "u; break;");
+        }
+    }
+    text.insert(text.end(), {"    default: s.base = vec3(1., 0., 1.); return;",
+                             "  }",
+                             "  g_mtlx_g = g; g_mtlx_B = base(s.n); u_viewPosition = g.p - d; u_numActiveLightSources = 0;",
+                             "  g_mtlx_emision = mtlx_surface(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
+                             "}",
+                             "// Response times cosine for a view `o` and a light `i` in the frame of the shading normal (z).",
+                             "vec3 mtlx_evalua(vec3 o, vec3 i) {",
+                             "  if (i.z <= 0. || o.z <= 0.) return vec3(0.);",
+                             "  g_mtlx_L = g_mtlx_B * i; u_viewPosition = vd.positionWorld + g_mtlx_B * o; u_numActiveLightSources = 1;",
+                             "  return max(mtlx_surface(g_mtlx_prog - 1u) - g_mtlx_emision, vec3(0.));",
+                             "}",
+                             ""});
+    {
+        std::set<std::string> undone;
+        for (std::string const &m : macros) {
+            if (undone.insert(m).second) {
+                text.push_back("#undef " + m);
+            }
+        }
+    }
+    result.glsl = Join(text, "\n") + "\n";
+
+    size_t bad = 0, characters = 0;
+    for (Program const &p : programs) {
+        bad += !p.skipped.empty();
+    }
+    for (std::string const &t : text) {
+        characters += t.size();
+    }
+    std::vector<std::string> named;
+    for (size_t j = 0; j < types.size() && j < 8; ++j) {
+        named.push_back(types[j].node ? types[j].function : "program " + std::to_string(types[j].program));
+    }
+    result.summary = std::to_string(bad) + " not generated\n" + "stripped {'INDIRECT': " + std::to_string(strip.nIndirect) +
+                     ", 'TRANSMISSION': " + std::to_string(strip.nTransmission) + "}\n" + std::to_string(types.size()) +
+                     " kinds of surface: " + Join(named, ", ") + "\n" + std::to_string(programs.size()) + " programs, " +
+                     std::to_string(shared.size()) + " shared declarations, " + std::to_string(characters) + " characters\n";
+    return result;
+}
+
+std::string ProgramsJson(std::vector<Program> const &programs)
+{
+    auto number = [](double v) {
+        char buffer[40];
+        std::snprintf(buffer, sizeof buffer, "%.17g", v);
+        return std::string(buffer);
+    };
+    std::string out = "[\n";
+    for (size_t k = 0; k < programs.size(); ++k) {
+        Program const &p = programs[k];
+        out += " {\n";
+        if (!p.skipped.empty()) {
+            out += "  \"program\": " + std::to_string(p.program) + ",\n  \"file\": " + JsonString(p.file) + ",\n  \"element\": " +
+                   JsonString(p.element) + ",\n  \"skipped\": " + JsonString(p.skipped) + ",\n  \"error\": " + JsonString(p.error) + "\n";
+        } else {
+            out += "  \"kind\": " + JsonString(p.kind) + ",\n  \"program\": " + std::to_string(p.program) + ",\n  \"file\": " +
+                   JsonString(p.file) + ",\n  \"element\": " + JsonString(p.element) + ",\n  \"type\": " + JsonString(p.type) + ",\n";
+            out += "  \"images\": [";
+            for (size_t j = 0; j < p.images.size(); ++j) {
+                Image const &s = p.images[j];
+                out += std::string(j ? ", " : "") + "{\"name\": " + JsonString(s.name) + ", \"file\": " + JsonString(s.file) +
+                       ", \"path\": " + JsonString(s.path) + ", \"bordes\": " + std::to_string(s.bordes) +
+                       (s.slot.empty() ? ", \"index\": " + std::to_string(s.index) : ", \"slot\": " + JsonString(s.slot)) + "}";
+            }
+            out += "],\n  \"needs\": [";
+            for (size_t j = 0; j < p.needs.size(); ++j) {
+                out += (j ? ", " : "") + JsonString(p.needs[j]);
+            }
+            out += "],\n  \"inputs\": [";
+            for (size_t j = 0; j < p.inputs.size(); ++j) {
+                Input const &i = p.inputs[j];
+                out += std::string(j ? ", " : "") + "{\"name\": " + JsonString(i.name) + ", \"path\": " + JsonString(i.path) +
+                       ", \"type\": " + JsonString(i.type) + ", \"offset\": " + std::to_string(i.offset) + ", \"size\": " +
+                       std::to_string(i.size) + "}";
+            }
+            out += "],\n  \"defaults\": [";
+            for (size_t j = 0; j < p.defaults.size(); ++j) {
+                out += (j ? ", " : "") + number(p.defaults[j]);
+            }
+            out += "],\n  \"geomprops\": [";
+            for (size_t j = 0; j < p.geomprops.size(); ++j) {
+                Geomprop const &g = p.geomprops[j];
+                out += std::string(j ? ", " : "") + "{\"name\": " + JsonString(g.name) + ", \"type\": " + JsonString(g.type) +
+                       ", \"supplied\": " + (g.supplied ? "true" : "false") + "}";
+            }
+            out += "]";
+            if (p.sameAs) {
+                out += ",\n  \"same_as\": " + std::to_string(p.sameAs);
+            }
+            if (!p.node.empty()) {
+                out += ",\n  \"node\": " + JsonString(p.node);
+            }
+            out += "\n";
+        }
+        out += k + 1 < programs.size() ? " },\n" : " }\n";
+    }
+    return out + "]";
+}
+
+bool Write(Result const &result, std::string const &folder)
+{
+    auto write = [&](std::string const &name, const char *data, size_t size) {
+        std::ofstream out(folder + "/" + name, std::ios::binary);
+        out.write(data, std::streamsize(size));
+        return bool(out);
+    };
+    const std::string json = ProgramsJson(result.programs);
+    bool ok = write("mtlx_gen.glsl", result.glsl.data(), result.glsl.size()) && write("programs.json", json.data(), json.size());
+    for (Program const &p : result.programs) {      // what a host passes to retina_set_material_inputs for the document's values
+        if (p.defaults.empty()) {
+            continue;
+        }
+        std::vector<float> values(p.defaults.begin(), p.defaults.end());
+        ok = write("inputs_" + std::to_string(p.program) + ".f32", reinterpret_cast<const char *>(values.data()), values.size() * sizeof(float)) && ok;
+    }
+    return ok;
+}
+
+} // namespace hdRetinaMtlx

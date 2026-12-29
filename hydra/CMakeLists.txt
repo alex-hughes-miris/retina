@@ -59,6 +59,11 @@ target_link_libraries(hdRetina PRIVATE retina arch tf gf js vt plug ar sdf hd hi
 if(TARGET hdMtlx)
     target_compile_definitions(hdRetina PRIVATE HDRETINA_MATERIALX)
     target_link_libraries(hdRetina PRIVATE hdMtlx MaterialXCore MaterialXFormat)
+    # The generator on its own, to check it against materialx/gen_retina.py.
+    add_executable(gen_retina materialx/gen_retina.cpp hdRetina/mtlxGenerator.cpp)
+    target_compile_options(gen_retina PRIVATE ${HDRETINA_WARNINGS})
+    target_link_libraries(gen_retina PRIVATE MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenGlsl)
+    install(TARGETS gen_retina RUNTIME DESTINATION bin)
 endif()
 
 add_executable(render_usd test/render_usd.cpp)

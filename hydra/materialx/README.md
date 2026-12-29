@@ -19,13 +19,21 @@ MaterialX==1.39.3` and its source tree in `MATERIALX_ROOT`.
 
 State, against MaterialX's own test suite (resources/Materials/TestSuite):
 
-- Patterns: 468 of the 578 pattern outputs match MaterialX's renderer within 0.005, 44 are close, 54 differ, 10 are
+- Patterns: 475 of the 576 pattern outputs match MaterialX's renderer within 0.005, 44 are close, 45 differ, 10 are
   not generated (vertex colours, a second or three-number UV set, the frame number, displacement, a boolean
   geometric property) and 2 need an `.hdr` reader in the harness. Most of what differs is images, where the two
   renderers filter differently: an independent calculation (`expect_image.py`, `expect_address.py`) puts Retina
-  nearer to the exact answer than the reference is. The rest is screen-space derivatives (blur, heighttonormal),
-  which a path tracer has to get another way. Baked constants and per-material inputs give the same result on
-  every one of them.
+  nearer to the exact answer than the reference is. Cell noise and checkerboards differ because the reference
+  takes 4 samples a pixel across their edges (with 16 the difference falls to a third). The rest is screen-space
+  derivatives (blur, heighttonormal), which a path tracer has to get another way. Baked constants and
+  per-material inputs give the same result on every one of them, and inputs changed after the engine is open
+  give the picture of a run that had them from the start (`after_open.py`).
+- Values with a distance or angle unit are converted to the scene's (`MX_DISTANCE_UNIT`, metres by default).
+  A named geometric property that is a pair of numbers reads the texture coordinates when its name is one of
+  `MX_UV`; any other gives the default of its node, as the specification says for a property the geometry lacks.
+- `gen_retina.cpp` is the same generator in C++ (`hdRetina/mtlxGenerator.cpp`), built with the delegate. On the
+  673 outputs of the suite it writes the same GLSL, programs and inputs as the script, byte for byte, apart from
+  the order of unit conversions, which MaterialX itself changes from run to run.
 - Surfaces: the generated shader's response replaces Retina's own at every place the tracer asks for one, and
   Retina's layers only choose the next direction. Lit by one distant light and nothing else (`MX_LIT` in
   `mx_host.c`, `REF_LIGHT` in `ref_quad.py`), 70 of the 95 surface outputs match MaterialX's renderer for two

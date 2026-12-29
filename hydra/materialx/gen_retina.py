@@ -150,10 +150,17 @@ def main():
     stdlib = mx.createDocument(); mx.loadLibraries(mx.getDefaultDataLibraryFolders(), search, stdlib)
     gen = gg.VkShaderGenerator.create(); ctx = gs.GenContext(gen); ctx.registerSourceCodeSearchPath(search)
     cms = gs.DefaultColorManagementSystem.create(gen.getTarget()); cms.loadLibrary(stdlib); gen.setColorManagementSystem(cms)
+    # Values that carry a unit are converted to the scene's: metres, unless MX_DISTANCE_UNIT says otherwise.
+    units = gs.UnitSystem.create(gen.getTarget()); registry = mx.UnitConverterRegistry.create()
+    for kind in ('distance', 'angle'):
+        unit_type = stdlib.getUnitTypeDef(kind); registry.addUnitConverter(unit_type, mx.LinearUnitConverter.create(unit_type))
+    units.loadLibrary(stdlib); units.setUnitConverterRegistry(registry); gen.setUnitSystem(units)
     ctx.getOptions().targetColorSpaceOverride = 'lin_rec709'
+    ctx.getOptions().targetDistanceUnit = os.environ.get('MX_DISTANCE_UNIT', 'meter')
     # Surface shaders: one light whose direction Retina sets, no environment. The generated code is then f(V, L) cos + emission.
     ctx_surface = gs.GenContext(gen); ctx_surface.registerSourceCodeSearchPath(search)
     ctx_surface.getOptions().targetColorSpaceOverride = 'lin_rec709'
+    ctx_surface.getOptions().targetDistanceUnit = os.environ.get('MX_DISTANCE_UNIT', 'meter')
     ctx_surface.getOptions().hwSpecularEnvironmentMethod = gs.HwSpecularEnvironmentMethod.SPECULAR_ENVIRONMENT_NONE
     ctx_surface.getOptions().hwMaxActiveLightSources = 1
     shared, seen, macros, programs, bodies, kinds = [], set(), [], [], [], []

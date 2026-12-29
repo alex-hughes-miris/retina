@@ -18,6 +18,18 @@ sources = os.environ.get('RETINA_SHADERS') or os.path.join(root, 'shaders')
 stock = os.environ.get('RETINA_SPV') or next((p for p in (os.path.join(root, 'salida', d, 'shaders') for d in ('c_api_win', 'c_api')) if os.path.isdir(p)), '')
 if not os.path.isdir(stock): sys.exit('build_set: no compiled engine shaders; set RETINA_SPV')
 gen = os.path.join(folder, 'gen')
+
+def digest(paths):
+    h = hashlib.sha256()
+    for path in paths: h.update(open(path, 'rb').read())
+    return h.hexdigest()[:16]
+
+# hdRetina calls this for every scene it builds. What a folder holds stays good while the generator and the engine's shaders
+# are the ones it was made with; then there is nothing to do.
+engine = sorted(os.path.join(d, n) for d, _, names in os.walk(sources) for n in names) + sorted(os.path.join(stock, n) for n in os.listdir(stock) if n.endswith('.spv'))
+stamp = digest([os.path.join(here, 'gen_retina.py'), os.path.abspath(__file__)] + engine)
+made = os.path.join(folder, 'made.txt')
+if os.path.isfile(made) and open(made).read().split('\n')[0] == stamp and os.path.isfile(os.path.join(open(made).read().split('\n')[1], 'done')): sys.exit(0)
 log = open(os.path.join(folder, 'build.log'), 'w')
 
 def run(args):
@@ -28,12 +40,10 @@ def run(args):
 
 if not run([sys.executable, os.path.join(here, 'gen_retina.py'), gen, '@' + os.path.join(folder, 'specs.txt')]): sys.exit('build_set: the generator failed; see build.log')
 # The compiled shaders depend on the generated code and on the engine's own shaders, and on nothing else.
-code = hashlib.sha256()
-for path in [os.path.join(gen, 'mtlx_gen.glsl')] + sorted(os.path.join(d, n) for d, _, names in os.walk(sources) for n in names) + sorted(os.path.join(stock, n) for n in os.listdir(stock)):
-    code.update(open(path, 'rb').read())
-spv = os.path.join(os.path.dirname(folder), 'code-' + code.hexdigest()[:16])
+spv = os.path.join(os.path.dirname(folder), 'code-' + digest([os.path.join(gen, 'mtlx_gen.glsl')] + engine))
 def done():
     open(os.path.join(folder, 'shaders.txt'), 'w').write(spv.replace('\\', '/'))
+    open(made, 'w').write(stamp + '\n' + spv)
     sys.exit(0)
 if os.path.isfile(os.path.join(spv, 'done')): done()
 os.makedirs(spv, exist_ok=True)

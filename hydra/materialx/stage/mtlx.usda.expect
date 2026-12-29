@@ -1,0 +1,14 @@
+# u v r g b tolerance (sRGB, 480x270, 64 passes), with HDRETINA_MATERIALX=1 and a builder
+0.13 0.40 0.79 0.15 0.18 0.08   A: red square, top-left (network written in USD, image through st)
+0.22 0.60 0.13 0.15 0.92 0.08   A: blue square, bottom-right
+0.22 0.40 0.80 0.85 0.93 0.08   A: white square
+0.39 0.50 0.23 0.49 0.63 0.08   B: material from a .mtlx file
+0.60 0.50 0.68 0.33 0.36 0.08   C: the MaterialX network of a material that has both (its UsdPreviewSurface is green)
+0.87 0.40 0.80 0.19 0.21 0.08   D: red square, top-right (coordinates from the primvar map1)
+0.77 0.60 0.15 0.17 0.92 0.08   D: blue square, bottom-left
+0.05 0.05 0.64 0.70 0.80 0.08   dome light seen directly
+prim 0.13 0.40 /World/A
+prim 0.39 0.50 /World/B
+prim 0.60 0.50 /World/C
+prim 0.87 0.40 /World/D
+prim 0.05 0.05 -

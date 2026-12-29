@@ -15,6 +15,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 struct HdRetinaMtlxDocument {
     std::string xml;
     std::string node;
+    /// The primvar the mesh gives the engine as texture coordinates for this material; empty for the usual st.
+    std::string uv;
 };
 
 /// What the engine is given for a material that runs a generated program.

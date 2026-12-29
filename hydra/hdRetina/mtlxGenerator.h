@@ -1,0 +1,93 @@
+#ifndef HDRETINA_MTLX_GENERATOR_H
+#define HDRETINA_MTLX_GENERATOR_H
+
+// MaterialX graphs as one GLSL file that Retina's tracer includes when it is compiled with -DMTLX.
+// The node code is MaterialX's own (its Vulkan GLSL generator); this rehosts it: uniforms read the material's
+// numbers, geometry inputs read Retina's hit record, image samplers read Retina's images.
+// It uses MaterialX and the standard library only, so that the command-line tool beside materialx/gen_retina.py
+// can be built from it and checked against that script, output for output.
+
+#include <MaterialXCore/Document.h>
+#include <MaterialXFormat/File.h>
+
+#include <string>
+#include <vector>
+
+namespace hdRetinaMtlx {
+
+/// One graph to make a program of: the element (an output, or a surface shader node) of a document.
+struct Spec {
+    /// Where the document was read from; names the program in comments and in programs.json.
+    std::string path;
+    std::string element;
+    /// The document, without the standard libraries. When null it is read from `path`.
+    MaterialX::DocumentPtr document;
+};
+
+struct Options {
+    /// Where MaterialX's libraries/ folder is.
+    MaterialX::FileSearchPath search;
+    /// Inputs as constants in the code: fastest to draw, and a new shader for every change of a value.
+    bool bake = false;
+    /// Kinds of environment block to leave in a surface (INDIRECT, TRANSMISSION). Retina traces those rays itself.
+    std::vector<std::string> keep;
+    /// The primvars that are Retina's texture coordinates.
+    std::vector<std::string> uvNames = {"st"};
+    /// The unit that values which carry a distance unit are converted to.
+    std::string distanceUnit = "meter";
+};
+
+struct Image {
+    std::string name, file, path;
+    int bordes = 0;
+    int index = 0;
+    std::string slot;
+};
+
+struct Input {
+    std::string name, path, type;
+    size_t offset = 0, size = 0;
+};
+
+struct Geomprop {
+    std::string name, type;
+    bool supplied = false;
+};
+
+struct Program {
+    /// Counted from 1: what RETINA_MATERIAL_PROGRAM holds.
+    unsigned program = 0;
+    std::string file, element;
+    /// Why it was not generated; empty when it was.
+    std::string skipped, error;
+    std::string kind, type;
+    /// The surface node its code was split at, if it was.
+    std::string node;
+    /// The program whose code it runs, when its own would be the same; 0 otherwise.
+    unsigned sameAs = 0;
+    std::vector<Image> images;
+    std::vector<std::string> needs;
+    std::vector<Input> inputs;
+    /// The numbers the document gives its inputs, in the order the program reads them.
+    std::vector<double> defaults;
+    std::vector<Geomprop> geomprops;
+};
+
+struct Result {
+    std::string glsl;
+    std::vector<Program> programs;
+    /// A few lines for a person: how many were not generated, what was stripped, how many kinds of surface.
+    std::string summary;
+};
+
+Result Generate(std::vector<Spec> const &specs, Options const &options);
+
+/// programs.json, as gen_retina.py writes it.
+std::string ProgramsJson(std::vector<Program> const &programs);
+
+/// Writes mtlx_gen.glsl, programs.json and inputs_<program>.f32 into the folder. False if a file could not be written.
+bool Write(Result const &result, std::string const &folder);
+
+} // namespace hdRetinaMtlx
+
+#endif

@@ -208,6 +208,18 @@ void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *rende
                             }
                         }
                     }
+                    // The engine has one set of texture coordinates: the first two-number primvar the network reads is it.
+                    for (SdfPath const &path : data.hdPrimvarNodes) {
+                        auto reader = network.nodes.find(path);
+                        if (reader == network.nodes.end() || !TfStringEndsWith(reader->second.nodeTypeId.GetString(), "_vector2")) {
+                            continue;
+                        }
+                        auto name = reader->second.parameters.find(TfToken("geomprop"));
+                        if (name != reader->second.parameters.end() && surface.stName.empty()) {
+                            surface.stName = name->second.IsHolding<TfToken>() ? name->second.UncheckedGet<TfToken>().GetString()
+                                                                               : name->second.GetWithDefault(std::string());
+                        }
+                    }
                     // The shader node carries the name hdMtlx gave it, which the material node points at.
                     for (MaterialX::NodePtr material : document->getMaterialNodes()) {
                         if (MaterialX::InputPtr shader = material->getInput("surfaceshader")) {
