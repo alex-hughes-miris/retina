@@ -74,6 +74,36 @@ def split_items(src):
     return items
 
 
+STRIPPED = {'INDIRECT': 0, 'TRANSMISSION': 0}
+
+
+def strip_environment(text):
+    """Removes the blocks of a generated surface that gather environment light and environment refraction. Retina traces
+    those rays itself, and the blocks would only add zero (the environment functions return zero here) at a large compile cost.
+    MX_KEEP names the kinds to leave in place (INDIRECT, TRANSMISSION, separated by commas)."""
+    keep = [k for k in os.environ.get('MX_KEEP', '').split(',') if k]
+    if 'TRANSMISSION' not in keep:
+        # This one is not a scope of its own: it runs from its comment to the line that adds its response.
+        text, n = re.subn(r'[ \t]*// Calculate the BSDF transmission for viewing direction\n.*?\w+\.color \+= \w+\.response;\n', '', text, flags=re.S)
+        STRIPPED['TRANSMISSION'] += n
+    kinds = '|'.join(k for k in STRIPPED if k not in keep and k != 'TRANSMISSION')
+    if not kinds: return text
+    at = 0
+    while True:
+        m = re.compile(r'\{\s*ClosureData closureData = ClosureData\(CLOSURE_TYPE_(' + kinds + r')\b').search(text, at)
+        if not m: return text
+        depth, i = 0, m.start()
+        while True:
+            if text[i] == '{': depth += 1
+            elif text[i] == '}':
+                depth -= 1
+                if depth == 0: break
+            i += 1
+        STRIPPED[m.group(1)] += 1
+        text = text[:m.start()] + text[i + 1:]
+        at = m.start()
+
+
 def bare(item):
     return re.sub(r'//[^\n]*|/\*.*?\*/', '', item, flags=re.S).strip()
 
@@ -197,25 +227,66 @@ def main():
     for j, item in enumerate(shared):      # right after the type they need, before any node graph that loops over lights
         if bare(item).startswith('struct LightData'): shared[j] = item + '\n\n' + '\n'.join(lights); break
     joined = '\n\n'.join(shared)
+    joined = strip_environment(joined)
     joined = re.sub(r'\bsampler2D\b', 'MxTex', joined)
     joined = re.sub(r'\b(texture|textureLod|textureSize)\s*\(', r'mx_retina_\1(', joined)
     joined = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', joined)
     text += [joined, '']
-    text += [re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', b) for b in bodies] + ['']
-    text.append('vec3 mtlx_surface(uint k) {')
-    text.append('  switch (k) {')
-    for k, kind in enumerate(kinds):
-        if kind == 'surface': text.append(f'    case {k}u: return mtlx_p{k}(g_mtlx_g).rgb;')
+    # A surface program that ends in one call of a surface node (standard_surface and the like) is split there: the program
+    # only fills that call's arguments, once per hit, and the call itself is shared by every program that uses the node.
+    # The driver compiles a copy of the response code at each place the tracer asks for it, so this keeps that cost per
+    # node type and not per material. Other surface programs (their own closure graphs) are evaluated whole.
+    PLAIN = {'float', 'int', 'bool', 'vec2', 'vec3', 'vec4', 'mat3', 'mat4'}
+    signatures = {}
+    for item in shared:
+        m = re.match(r'void\s+(\w+)\s*\(([^)]*)\)', bare(item))
+        if m: signatures[m.group(1)] = [q.strip() for q in m.group(2).split(',')]
+    def arguments(s):
+        parts, depth, start = [], 0, 0
+        for i, c in enumerate(s):
+            if c == '(': depth += 1
+            elif c == ')': depth -= 1
+            elif c == ',' and depth == 0: parts.append(s[start:i].strip()); start = i + 1
+        return parts + [s[start:].strip()]
+    types, type_of, nodes = [], {}, {}      # types: ('node', function) or ('whole', k)
+    for k, body in enumerate(bodies):
+        body = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', body)
+        body = strip_environment(body)
+        if kinds[k] == 'surface':
+            m = re.search(r'\n[ \t]*(\w+)\((.*), (\w+)\);\n[ \t]*\w+ = vec4\(\3\.color, 1\.0\);\n[ \t]*return vec4\(\w+\);\n\}$', body)
+            sig = signatures.get(m.group(1)) if m else None
+            params = [q.split() for q in sig[:-1]] if sig else []
+            if sig and sig[-1].split()[:2] == ['out', 'surfaceshader'] and all(len(q) == 2 and q[0] in PLAIN for q in params) and len(arguments(m.group(2))) == len(params):
+                f = m.group(1)
+                if f not in nodes: nodes[f] = params; types.append(('node', f))
+                type_of[k] = types.index(('node', f))
+                body = body[:m.start()] + f'\n  g_mxa_{f} = MxA_{f}({m.group(2)});\n}}'
+                body = body.replace(f'vec4 mtlx_p{k}(Golpe g)', f'void mtlx_p{k}(Golpe g)', 1)
+                programs[k]['node'] = f
+            else:
+                types.append(('whole', k)); type_of[k] = len(types) - 1
+        bodies[k] = body
+    for f, params in nodes.items():
+        text.append(f'struct MxA_{f} {{ ' + ' '.join(f'{q[0]} {q[1]};' for q in params) + f' }};\nMxA_{f} g_mxa_{f};')
+    text += bodies + ['']
+    text += ['// The response of the surface at this hit, for the view and light set in the globals. `t` is the kind of surface.', 'vec3 mtlx_surface(uint t) {', '  switch (t) {']
+    for j, (what, x) in enumerate(types):
+        if what == 'node':
+            text.append(f'    case {j}u: {{ surfaceshader r = surfaceshader(vec3(0.0), vec3(0.0)); {x}(' + ', '.join(f'g_mxa_{x}.{q[1]}' for q in nodes[x]) + ', r); return r.color; }')
+        else: text.append(f'    case {j}u: return mtlx_p{x}(g_mtlx_g).rgb;')
     text += ['  }', '  return vec3(0.);', '}']
     text.append('// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.')
     text.append('void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {')
     text.append('  vd = MxVd(' + ', '.join(GEOMETRY.values()) + ');')
+    text.append('  uint t = 0u;')
     text.append('  switch (k) {')
     for k, kind in enumerate(kinds):
-        text.append(f'    case {k}u: break;' if kind == 'surface' else f'    case {k}u: s.base = mtlx_p{k}(g).rgb; return;')
+        if kind != 'surface': text.append(f'    case {k}u: s.base = mtlx_p{k}(g).rgb; return;')
+        elif types[type_of[k]][0] == 'node': text.append(f'    case {k}u: mtlx_p{k}(g); t = {type_of[k]}u; break;')
+        else: text.append(f'    case {k}u: t = {type_of[k]}u; break;')
     text += ['    default: s.base = vec3(1., 0., 1.); return;', '  }',
              '  g_mtlx_g = g; g_mtlx_B = base(s.n); u_viewPosition = g.p - d; u_numActiveLightSources = 0;',
-             '  g_mtlx_emision = mtlx_surface(k); s.emision = g_mtlx_emision; g_mtlx_prog = k + 1u;', '}',
+             '  g_mtlx_emision = mtlx_surface(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;', '}',
              '// Response times cosine for a view `o` and a light `i` in the frame of the shading normal (z).',
              'vec3 mtlx_evalua(vec3 o, vec3 i) {',
              '  if (i.z <= 0. || o.z <= 0.) return vec3(0.);',
@@ -226,6 +297,8 @@ def main():
     json.dump(programs, open(os.path.join(out, 'programs.json'), 'w'), indent=1)
     bad = [p for p in programs if 'skipped' in p]
     print(f'{len(bad)} not generated')
+    print('stripped', STRIPPED)
+    print(f'{len(types)} kinds of surface: ' + ', '.join(x if w == 'node' else f'program {x}' for w, x in types[:8]))
     print(f'{len(programs)} programs, {len(shared)} shared declarations, {sum(len(t) for t in text)} characters')
 
 
