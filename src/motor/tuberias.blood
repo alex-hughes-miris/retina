@@ -6,9 +6,6 @@ pub struct Tuberia {
     id: u64
     /// Tabla de programas; solo la llevan las de rayos (gpu_rayos.blood).
     tabla: u64 = 0
-    /// Filas de los shaders invocables en la misma tabla, y cuántas son.
-    llamables: u64 = 0
-    n_llamables: u64 = 0
     memoria: Bufer = SIN_BUFER
 }
 

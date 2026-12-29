@@ -458,10 +458,6 @@ vec3 normal_centro(uvec2 px, vec2 forma) {
   return sup.n;
 }
 
-#if defined(MTLX) && defined(MTLX_LLAMADA)
-// Compilado así, este archivo es el shader invocable de un programa de MaterialX (materiales/patrones.glsl).
-void main() { T_ = Toma(pc.toma); mtlx_llamada(); }
-#else
 void main() {
   T_ = Toma(pc.toma);
   Vec3s c = Vec3s(T_.color), a = Vec3s(T_.albedo), n = Vec3s(T_.normal);
@@ -627,4 +623,3 @@ void main() {
   if ((OPCIONES_2 & 8u) != 0u && pc.normal_central != 0u && T_.trozo + 1u == T_.n_trozos && (!ind || pc.ronda + 1u == veces))
     n.d[k] = mix(n.d[k], normal_centro(px, forma), .5);
 }
-#endif

@@ -7,7 +7,6 @@ priv const ST_REORDENA_PROPIEDADES: u32 = 1000581001
 priv const ST_TUBERIA_RAYOS: u32 = 1000150015
 priv const ST_GRUPO_RAYOS: u32 = 1000150016
 priv const ETAPA_RAYGEN: u32 = 256
-priv const ETAPA_LLAMABLE: u32 = 8192
 priv const PUNTO_RAYOS: u64 = 1000165000
 priv const USO_TABLA_RAYOS: u32 = 1024
 priv const SIN_SHADER: u32 = 0xFFFF_FFFF
@@ -21,49 +20,28 @@ priv struct FuncionesRayos {
     lanza_ind: u64 = 0
 }
 
-priv fn suelta_modulos(g: Gpu, modulos: [u64]) needs { motor.nativo.Llama } {
-    for i in 0..modulos.len() { suelta_modulo(g, modulos[i]) }
-}
-
-/// Lo mismo que `tuberia_con_curvas`, para un shader compilado como generador de rayos. Cada elemento de `llamables` es un shader
-/// invocable: el generador lo ejecuta con `executeCallableEXT(i, ...)`.
-pub fn Gpu.tuberia_rayos(mut g: Gpu, spirv: [u8], llamables: [Vec<u8>], opciones: u32, barridas: bool, propia: u32 = 0, opciones_2: u32 = 0) -> Tuberia
+/// Lo mismo que `tuberia_con_curvas`, para un shader compilado como generador de rayos.
+pub fn Gpu.tuberia_rayos(mut g: Gpu, spirv: [u8], opciones: u32, barridas: bool, propia: u32 = 0, opciones_2: u32 = 0) -> Tuberia
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { Error } {
-    // modulo_de vacía la zona: primero todos los módulos, después las estructuras.
-    let modulos: Vec<u64> = []
-    modulos.push(modulo_de(mut g, spirv)?)
-    for i in 0..llamables.len() {
-        let m = modulo_de(mut g, llamables[i].view_of()) catch { err => {
-            suelta_modulos(g, modulos.view_of())
-            fail err
-        } }
-        modulos.push(m)
-    }
-    let n = modulos.len()
+    let modulo = modulo_de(mut g, spirv)?
+    defer suelta_modulo(g, modulo)
     let sal = g.z.ceros(8)
     let entrada = g.z.texto("main")
     let especializacion = constantes_programa(mut g.z, opciones, propia, opciones_2)
-    let etapas_p = g.z.alinea(8)
-    for i in 0..n {
-        let etapa = g.z.st(motor.vk.ST_PIPELINE_SHADER_STAGE_CREATE_INFO, 0)
-        g.z.u32(0)
-        g.z.u32(if i == 0 { ETAPA_RAYGEN } else { ETAPA_LLAMABLE })
-        g.z.u64(modulos[i])
-        g.z.u64(entrada)
-        g.z.u64(especializacion)
-        assert g.z.alinea(8) - etapa == 48
-    }
-    let grupos = g.z.alinea(8)
-    for i in 0..n {
-        let grupo = g.z.st(ST_GRUPO_RAYOS, 0)
-        g.z.u32(0)
-        g.z.u32(i.to_u32())
-        g.z.u32(SIN_SHADER)
-        g.z.u32(SIN_SHADER)
-        g.z.u32(SIN_SHADER)
-        g.z.u64(0)
-        assert g.z.alinea(8) - grupo == 48
-    }
+    let etapa = g.z.st(motor.vk.ST_PIPELINE_SHADER_STAGE_CREATE_INFO, 0)
+    g.z.u32(0)
+    g.z.u32(ETAPA_RAYGEN)
+    g.z.u64(modulo)
+    g.z.u64(entrada)
+    g.z.u64(especializacion)
+    let grupo = g.z.st(ST_GRUPO_RAYOS, 0)
+    g.z.u32(0)
+    g.z.u32(0)
+    g.z.u32(SIN_SHADER)
+    g.z.u32(SIN_SHADER)
+    g.z.u32(SIN_SHADER)
+    g.z.u64(0)
+    assert g.z.alinea(8) - grupo == 48
     let anterior: u64 = 0
     if barridas {
         anterior = g.z.st(ST_BANDERAS2, 0)
@@ -71,10 +49,10 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { Error } {
     }
     let p = g.z.st(ST_TUBERIA_RAYOS, anterior)
     g.z.u32(0)
-    g.z.u32(n.to_u32())
-    g.z.u64(etapas_p)
-    g.z.u32(n.to_u32())
-    g.z.u64(grupos)
+    g.z.u32(1)
+    g.z.u64(etapa)
+    g.z.u32(1)
+    g.z.u64(grupo)
     g.z.u32(1)   // sin recursión: los rayos se siguen en un bucle
     g.z.u64(0)
     g.z.u64(0)
@@ -83,41 +61,22 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { Error } {
     g.z.u64(0)
     g.z.u32(0)
     assert g.z.alinea(8) - p == 104
-    mira("vkCreateRayTracingPipelinesKHR", motor.nativo.Llama.a7(g.rayos.crea, g.disp, 0, g.cache_tub, 1, p, 0, sal)) catch { err => {
-        suelta_modulos(g, modulos.view_of())
-        fail err
-    } }
-    suelta_modulos(g, modulos.view_of())
+    mira("vkCreateRayTracingPipelinesKHR", motor.nativo.Llama.a7(g.rayos.crea, g.disp, 0, g.cache_tub, 1, p, 0, sal))?
     let id = motor.nativo.lee_u64(sal)
     g.apunta(g.f.suelta_tuberia, id)
-    // Una fila para el generador y, en su propia región, una por shader invocable. El tamaño del asa y las dos alineaciones los da
-    // el controlador.
+    // Una sola fila. El tamaño del asa y las dos alineaciones los da el controlador.
     let eq = g.rayos.equipo
-    let primera = (eq.paso + eq.base - 1) / eq.base * eq.base
-    let tabla = reserva_bufer(mut g, primera + (n - 1) * eq.paso + eq.base - 1, .Subida, true) catch { err => {
+    let tabla = reserva_bufer(mut g, eq.paso + eq.base - 1, .Subida, true) catch { err => {
         g.suelta_tuberia(Tuberia { id })
         fail err
     } }
     let inicio = (tabla.dir + eq.base - 1) / eq.base * eq.base
-    let t = Tuberia { id, tabla: inicio, llamables: if n > 1 { inicio + primera } else { 0 }, n_llamables: n - 1, memoria: tabla }
-    for i in 0..n {
-        let fila = if i == 0 { inicio } else { inicio + primera + (i - 1) * eq.paso }
-        mira("vkGetRayTracingShaderGroupHandlesKHR", motor.nativo.Llama.a6(g.rayos.asas, g.disp, id, i, 1, eq.asa, tabla.mapa + (fila - tabla.dir))) catch { err => {
-            g.suelta_tuberia(t)
-            fail err
-        } }
-    }
+    let t = Tuberia { id, tabla: inicio, memoria: tabla }
+    mira("vkGetRayTracingShaderGroupHandlesKHR", motor.nativo.Llama.a6(g.rayos.asas, g.disp, id, 0, 1, eq.asa, tabla.mapa + (inicio - tabla.dir))) catch { err => {
+        g.suelta_tuberia(t)
+        fail err
+    } }
     t
-}
-
-/// La región de los shaders invocables para vkCmdTraceRays: dirección, paso y tamaño. Todo a cero si no hay ninguno.
-priv fn region_llamables(mut g: Gpu, t: Tuberia) -> u64 needs { std.Unsafe, motor.nativo.Win } {
-    if t.n_llamables == 0 { return g.z.ceros(24) }
-    let r = g.z.alinea(8)
-    g.z.u64(t.llamables)
-    g.z.u64(g.rayos.equipo.paso)
-    g.z.u64(g.rayos.equipo.paso * t.n_llamables)
-    r
 }
 
 /// Ejecuta el trazador sobre `ancho` por `alto` píxeles, sea de cálculo (en grupos de 8 × 8) o de rayos.
@@ -154,8 +113,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } {
         g.z.u64(g.rayos.equipo.paso)
         g.z.u64(g.rayos.equipo.paso)
         let nada = g.z.ceros(24)
-        let llama = region_llamables(mut g, t)
-        let _ = motor.nativo.Llama.a6(g.rayos.lanza_ind, g.orden, r, nada, nada, llama, orden.dir + desde)
+        let _ = motor.nativo.Llama.a6(g.rayos.lanza_ind, g.orden, r, nada, nada, nada, orden.dir + desde)
     }
 }
 
@@ -172,13 +130,12 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } {
     g.z.u64(g.rayos.equipo.paso)
     g.z.u64(g.rayos.equipo.paso)
     let nada = g.z.ceros(24)
-    let llama = region_llamables(mut g, t)
-    let _ = motor.nativo.Llama.a8(g.rayos.lanza, g.orden, r, nada, nada, llama, ancho.to_u64(), alto.to_u64(), 1)
+    let _ = motor.nativo.Llama.a8(g.rayos.lanza, g.orden, r, nada, nada, nada, ancho.to_u64(), alto.to_u64(), 1)
 }
 
 /// Etapas a las que llegan los parámetros empujados: las mismas al crear el trazado y al empujar.
 priv fn etapas_de(camino: Camino) -> u32 {
-    if camino == .Calculo { motor.vk.SHADER_STAGE_COMPUTE_BIT } else { motor.vk.SHADER_STAGE_COMPUTE_BIT | ETAPA_RAYGEN | ETAPA_LLAMABLE }
+    if camino == .Calculo { motor.vk.SHADER_STAGE_COMPUTE_BIT } else { motor.vk.SHADER_STAGE_COMPUTE_BIT | ETAPA_RAYGEN }
 }
 
 priv fn etapas(g: Gpu) -> u64 { etapas_de(g.camino).to_u64() }
