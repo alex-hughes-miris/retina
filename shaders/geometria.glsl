@@ -110,7 +110,12 @@ Golpe detalle(rayQueryEXT q) {
   uint pat = Mats(T_.mats).d[g.mat].patron;
   if (pat >= 11u) { g.e1 = mat3(M) * (B.p - A.p); g.e2 = mat3(M) * (C.p - A.p); vec3 ra = Verts(I.reposo).d[t.x].p; g.r1 = Verts(I.reposo).d[t.y].p - ra; g.r2 = Verts(I.reposo).d[t.z].p - ra; }
   if (pat >= 10u) g.col = w * color_de(A.u) + b.x * color_de(B.u) + b.y * color_de(C.u);
+#ifdef MTLX
+  // Un programa de MaterialX lee las coordenadas y las tangentes aunque el material no lleve imágenes.
+  if (pat >= PROGRAMA_0 || (CON_TEXTURAS && (Mats(T_.mats).d[g.mat].marcas & M_MAPAS) != 0u)) {
+#else
   if (CON_TEXTURAS && (Mats(T_.mats).d[g.mat].marcas & M_MAPAS) != 0u) {
+#endif
     vec2 a = vec2(A.u, A.v), h = vec2(B.u, B.v), c = vec2(C.u, C.v);
     if (I.uv != 0ul) {
       Coordenadas uv = Coordenadas(I.uv);

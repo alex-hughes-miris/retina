@@ -41,7 +41,7 @@ for number, path, element in todo:
     try:
         doc = mx.createDocument(); mx.readFromXmlFile(doc, path, search); doc.importLibrary(stdlib)
         shader = gen.generate('r%d' % number, doc.getDescendant(element), ctx)
-        sp = mx.FileSearchPath(os.path.dirname(os.path.abspath(path))); sp.append(os.path.join(ROOT, 'resources/Images')); images.setSearchPath(sp)
+        sp = mx.FileSearchPath(os.path.dirname(os.path.abspath(path))); sp.append(os.path.join(ROOT, 'resources/Images')); sp.append(ROOT); images.setSearchPath(sp)
         renderer.setLightHandler(None)
         renderer.createProgram(shader); renderer.validateInputs(); renderer.setSize(N, N); renderer.render()
         img = renderer.captureImage(None)
