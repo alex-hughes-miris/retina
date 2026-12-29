@@ -28,7 +28,7 @@ for r in json.load(open(progs)):
             name = im['file']
             found = [p for p in (os.path.join(os.path.dirname(r['file']), name), os.path.join(root, 'resources', 'Images', name), os.path.join(root, name)) if os.path.isfile(p)]
             if found: args.append(rgba(found[0]))
-            elif key in expect or 'index' in im: missing = name; break      # a program that reads its inputs gets no image there, and draws the default
+            elif 'index' in im: args.append('-'); missing = name   # a program that reads its inputs gets an empty slot there, and draws the default
             else: missing = name; break
         if missing and key not in expect: row['status'] = 'no image'; row['why'] = missing; continue
         env = dict(os.environ)

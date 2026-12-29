@@ -291,6 +291,10 @@ float cobertura_luz(Inst I, uint luz, vec2 b, vec2 uv) {
 // En esa salida se llama a detalle() pero no se vuelve a evaluar toda la superficie.
 void prepara_textura(inout Golpe g, vec3 d) {
   g.huella_tex = huella_uv(g, d);
+#ifdef MTLX
+  // Un programa de MaterialX llega aquí por sus coordenadas, lleve o no mapas; sin ellos la tabla no existe.
+  if (!(CON_TEXTURAS && (Mats(T_.mats).d[g.mat].marcas & M_MAPAS) != 0u)) return;
+#endif
   Mapas t = mapas_de(g.mat);
   if (CON_BARNIZ && CON_RELIEVE_BLENDER && t.normal_barniz != 0ul) {
     vec3 normal = muestra_mapa(t.normal_barniz, t.bordes_barniz, g.tex, g.huella_tex, false, t.bordes_barniz >> 4);

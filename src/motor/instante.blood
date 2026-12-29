@@ -370,6 +370,30 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
             zm.f32(if m.alfa == .Recorte { std.num.max(m.corte, 0.0) } else { -1.0 })
         }
     }
+    if r.r.datos_mx != 0 {
+        // Entradas de los programas de MaterialX. El sitio de cada material va en palabras desde el principio de la tabla.
+        if zm.uso != r.r.datos_mx - r.r.mats || e.tam_datos_programa() != r.r.tam_mx {
+            fail motor.gpu.Error { donde: "las entradas de los programas de MaterialX cambiaron de tamaño tras Render.nuevo", codigo: 0 }
+        }
+        let sitio: u32 = e.materiales.len().to_u32()
+        for m in e.materiales {
+            if m.programa > 0 && (m.n_mapas_programa > 0 || m.n_datos > 0) {
+                zm.u32(sitio)
+                sitio += m.n_mapas_programa * 2 + m.n_datos
+            } else {
+                zm.u32(0)
+            }
+        }
+        for m in e.materiales {
+            if m.programa == 0 { continue }
+            for j in 0..m.n_mapas_programa.to_u64() {
+                let dir = dir_mapa(r.imagenes, Textura { imagen: e.imagenes_programa[m.mapas_programa.to_u64() + j] }, false)?
+                zm.u32((dir & 0xffff_ffffu64).to_u32())
+                zm.u32((dir >> 32).to_u32())
+            }
+            for j in 0..m.n_datos.to_u64() { zm.f32(e.datos_programa[m.datos.to_u64() + j]) }
+        }
+    }
 
     let zv = motor.nativo.Zona { base: base + r.r.vk, uso: 0, tam: r.r.insts - r.r.vk }
     let zi = motor.nativo.Zona { base: base + r.r.insts, uso: 0, tam: r.r.mats - r.r.insts }
@@ -505,7 +529,9 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     z.u32(partes - 1)
     z.f32(desvio_seguro(c.desvio_x))
     z.f32(desvio_seguro(c.desvio_y))
-    z.u64(0)
+    // Dónde empiezan las entradas de los programas de MaterialX, en bytes desde los materiales. Cero si no hay.
+    z.u32(if r.r.datos_mx != 0 { (r.r.datos_mx - r.r.mats).to_u32() } else { 0 })
+    z.u32(0)
     assert z.uso == TAM_TOMA
     if r.a.causticas > 0 {
         let desde = inicio_cristales(r.r.cam_mov)

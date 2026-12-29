@@ -26,7 +26,7 @@
 namespace motor
 
 @export("RETINA_API_VERSION")
-pub const C_API_VERSION: u32 = 5
+pub const C_API_VERSION: u32 = 6
 
 /// The version of the library in use. A host compares it with the RETINA_API_VERSION of the header it was compiled with.
 @export("retina_api_version")
@@ -338,6 +338,35 @@ pub fn c_add_material(h: u64, valores: [f32], mut id: u32) -> i32 {
     rc
 }
 
+/// The inputs of a material's MaterialX program (RETINA_MATERIAL_PROGRAM): its numbers, in the order the generator of the
+/// program lists them, and the images it reads (ids from retina_add_image, or 0 for none). Once the engine is open the two
+/// counts and the images must stay as they were; the numbers can change before any render.
+@export("retina_set_material_inputs")
+pub fn c_set_material_inputs(h: u64, id: u32, valores: [f32], imagenes: [u32]) -> i32 {
+    con(h, { mut m =>
+        if id.to_u64() >= m.e.materiales.len() || !valen(valores) || valores.len() > 65536 || imagenes.len() > 256 { return C_BAD_ARGUMENT }
+        for k in imagenes { if k.to_u64() > m.e.imagenes.len() { return C_BAD_ARGUMENT } }
+        let mat = m.e.materiales[id.to_u64()]
+        let iguales = mat.n_datos.to_u64() == valores.len() && mat.n_mapas_programa.to_u64() == imagenes.len()
+        if iguales {
+            for j in 0..imagenes.len() { if m.e.imagenes_programa[mat.mapas_programa.to_u64() + j] != imagenes[j] { iguales = false } }
+        }
+        if !iguales {
+            if m.r.len() != 0 { return C_BAD_STATE }
+            mat.datos = m.e.datos_programa.len().to_u32()
+            mat.n_datos = valores.len().to_u32()
+            mat.mapas_programa = m.e.imagenes_programa.len().to_u32()
+            mat.n_mapas_programa = imagenes.len().to_u32()
+            for x in valores { m.e.datos_programa.push(x) }
+            for k in imagenes { m.e.imagenes_programa.push(k) }
+            m.e.materiales[id.to_u64()] = mat
+        } else {
+            for j in 0..valores.len() { m.e.datos_programa[mat.datos.to_u64() + j] = valores[j] }
+        }
+        C_OK
+    })
+}
+
 /// Changes the numbers of a material. Once the engine is open its image slots must stay as they were, and alpha (a mode, or
 /// an opacity below 1) can only be turned on if some material had it when the engine was opened. The first time a material
 /// turns on sheen, thin, coat or subsurface, the next render rebuilds the tracer and takes longer.
@@ -347,6 +376,11 @@ pub fn c_set_material(h: u64, id: u32, valores: [f32]) -> i32 {
         if id.to_u64() >= m.e.materiales.len() { return C_BAD_ARGUMENT }
         let mat = material_c(valores, m.e.imagenes.len()) ?? return C_BAD_ARGUMENT
         let antes = m.e.materiales[id.to_u64()]
+        // The inputs of its MaterialX program are set apart (retina_set_material_inputs) and stay.
+        mat.datos = antes.datos
+        mat.n_datos = antes.n_datos
+        mat.mapas_programa = antes.mapas_programa
+        mat.n_mapas_programa = antes.n_mapas_programa
         if m.r.len() != 0 && (mat.mapa_base.imagen != antes.mapa_base.imagen || mat.mapa_emision.imagen != antes.mapa_emision.imagen
             || mat.mapa_metal_rugosidad.imagen != antes.mapa_metal_rugosidad.imagen || mat.mapa_normal.imagen != antes.mapa_normal.imagen) {
             return C_BAD_STATE

@@ -120,6 +120,30 @@ def literal(glsl_type, value):
     return f'{glsl_type}({", ".join(parts)})'
 
 
+UV_NAMES = [n for n in os.environ.get('MX_UV', 'st').split(',') if n]   # the primvars that are Retina's texture coordinates
+BAKE = bool(os.environ.get('MX_BAKE'))   # inputs as constants in the code: fastest to draw, and a new shader for every change of a value
+COUNT = {'float': 1, 'int': 1, 'bool': 1, 'vec2': 2, 'vec3': 3, 'vec4': 4, 'mat3': 9, 'mat4': 16}
+
+
+def numbers(glsl_type, value):
+    """The floats that carry a value in a material's block, or None for one that cannot change there."""
+    if value is None: return [0.] * COUNT[glsl_type]
+    v = value.getValueString()
+    if glsl_type == 'bool': return [1. if v.lower() == 'true' else 0.]
+    try: parts = [float(p) for p in v.split(',')]
+    except ValueError: return None
+    return parts if len(parts) == COUNT[glsl_type] else None
+
+
+def read(glsl_type, at):
+    """The expression that reads a value of that type from the block of the material, from float `at` on."""
+    f = [f'mx_f({at + j}u)' for j in range(COUNT[glsl_type])]
+    if glsl_type == 'float': return f[0]
+    if glsl_type == 'int': return f'int({f[0]})'
+    if glsl_type == 'bool': return f'({f[0]} != 0.)'
+    return f'{glsl_type}({", ".join(f)})'
+
+
 def main():
     out = sys.argv[1]; os.makedirs(out, exist_ok=True)
     search = mx.FileSearchPath(ROOT)
@@ -133,7 +157,7 @@ def main():
     ctx_surface.getOptions().hwSpecularEnvironmentMethod = gs.HwSpecularEnvironmentMethod.SPECULAR_ENVIRONMENT_NONE
     ctx_surface.getOptions().hwMaxActiveLightSources = 1
     shared, seen, macros, programs, bodies, kinds = [], set(), [], [], [], []
-    specs = sys.argv[2:]
+    specs = sys.argv[2:]; geomprops = {}
     if specs and specs[0].startswith('@'): specs = open(specs[0][1:]).read().split()
     for k, spec in enumerate(specs):
       path, element = spec.split('::')
@@ -147,7 +171,7 @@ def main():
           src = shader.getSourceCode('pixel').replace('\r\n', '\n')
           stage = shader.getStage('pixel')
           needs = ['derivatives'] if re.search(r'\b(dFdx|dFdy|fwidth)\s*\(', src) else []
-          consts, samplers, private = [], [], []
+          consts, samplers, private, inputs, defaults = [], [], [], [], []
           blocks = stage.getUniformBlocks()
           for bname in blocks:
               b = blocks[bname]
@@ -159,10 +183,25 @@ def main():
                   if bname != 'PublicUniforms': private.append(u.getVariable()); continue
                   if t in CLOSURE_ZERO: consts.append(f'  const {t} {u.getVariable()} = {CLOSURE_ZERO[t]};'); continue
                   glsl = GLSL_TYPE[t]
-                  consts.append(f'  const {glsl} {u.getVariable()} = {literal(glsl, u.getValue())};')
-          vd = stage.getInputBlock('VertexData'); geometry = []
+                  values = None if BAKE else numbers(glsl, u.getValue())
+                  if values is None:      # baked in, or a string that only MaterialX's generator reads
+                      consts.append(f'  const {glsl} {u.getVariable()} = {literal(glsl, u.getValue())};'); continue
+                  inputs.append({'name': u.getVariable(), 'path': u.getPath(), 'type': t, 'offset': len(defaults), 'size': len(values)})
+                  consts.append(f'  {glsl} {u.getVariable()} = {read(glsl, len(defaults))};')
+                  defaults += values
+          vd = stage.getInputBlock('VertexData'); geometry = []; used = []
           for j in range(vd.size()):
               name = vd[j].getVariable(); glsl = GLSL_TYPE[vd[j].getType().getName()]
+              if name.startswith('i_geomprop_'):
+                  # A named value of the geometry. Retina carries one set of texture coordinates, under the names in MX_UV; any other
+                  # name is a value the geometry does not have, and the node then gives its default. programs.json says which was which.
+                  prop = name[11:]
+                  if geomprops.setdefault(name, glsl) != glsl: raise Unsupported(f'{spec}: geometry value {prop} is read as two types')
+                  if glsl == 'vec2' and prop in UV_NAMES: value = 'g.tex'
+                  else:
+                      node = next((n for n in doc.traverseTree() if n.getCategory() == 'geompropvalue' and n.getInputValue('geomprop') == prop), None)
+                      given = node.getInput('default') if node is not None else None; value = literal(glsl, given.getValue() if given is not None else None)
+                  geometry.append(f'  vd.{name} = {value};'); used.append({'name': prop, 'type': vd[j].getType().getName(), 'supplied': value == 'g.tex'}); continue
               if name not in GEOMETRY: raise Unsupported(f'{spec}: needs geometry input {name}, which Retina does not supply yet')
               if GEOMETRY_TYPE[name] != glsl: raise Unsupported(f'{spec}: {name} is {glsl} here')
           body = None; result = None; mine = []; my_macros = []
@@ -182,14 +221,17 @@ def main():
               if m: my_macros.append(m.group(1))
               mine.append((key, item))
           if body is None or result is None: raise Unsupported(f'{spec}: generated shader has no main or no output')
-          if len(samplers) > len(MAP_SLOTS): raise Unsupported(f'{spec}: {len(samplers)} images; this stage of the work carries {len(MAP_SLOTS)}')
+          if BAKE and len(samplers) > len(MAP_SLOTS): raise Unsupported(f'{spec}: {len(samplers)} images; with baked inputs a material carries {len(MAP_SLOTS)}')
           tex = []
           for j, s in enumerate(samplers):
               node = doc.getDescendant(s['path'].rsplit('/', 1)[0]) if s['path'] else None
               mode = lambda inp: ADDRESS.get(node.getInputValue(inp) if node is not None and node.getInputValue(inp) else 'periodic', 0)
               bordes = mode('uaddressmode') | (mode('vaddressmode') << 2)
-              s['slot'] = MAP_SLOTS[j]; s['bordes'] = bordes
-              tex.append(f'  MxTex {s["name"]} = MxTex(mapas_de(g.mat).{MAP_SLOTS[j]}, {bordes}u);')
+              s['bordes'] = bordes
+              if BAKE: s['slot'] = MAP_SLOTS[j]; tex.append(f'  MxTex {s["name"]} = MxTex(mapas_de(g.mat).{MAP_SLOTS[j]}, {bordes}u);')
+              else: s['index'] = j; tex.append(f'  MxTex {s["name"]} = MxTex(mx_img({j}u), {bordes}u);')
+          if not BAKE:      # in a material's block the images come first, two words each
+              consts = [re.sub(r'mx_f\((\d+)u\)', lambda m: 'mx_f(%du)' % (int(m.group(1)) + 2 * len(samplers)), c) for c in consts]
           for name in private:
               if name not in SUPPLIED and len(re.findall(r'\b%s\b' % re.escape(name), src)) > 1: raise Unsupported(f'{spec}: needs {name}, which Retina does not supply yet')
           for key, item in mine:      # only a program that is accepted adds its declarations
@@ -198,13 +240,19 @@ def main():
           fn = [f'// Program {k}: {os.path.basename(path)} {element}', f'vec4 mtlx_p{k}(Golpe g) {{'] + geometry + consts + tex
           fn += [f'  {result[0]} {result[1]};', body.strip('\n'), f'  return vec4({result[1]});' if result[0] == 'vec4' else f'  return {result[1]};', '}']
           bodies.append('\n'.join(fn)); kinds.append('surface' if surface else 'pattern')
-          programs.append({'kind': 'surface' if surface else 'pattern', 'program': k + 1, 'file': path, 'element': element, 'type': elem.getType(), 'images': samplers, 'needs': needs})
+          programs.append({'kind': 'surface' if surface else 'pattern', 'program': k + 1, 'file': path, 'element': element, 'type': elem.getType(), 'images': samplers, 'needs': needs,
+                           'inputs': inputs, 'defaults': defaults, 'geomprops': used})
       except Exception as e:
         reason = str(e).split('\n')[0][:200]
         bodies.append(f'// Program {k}: {os.path.basename(path)} {element}: not generated ({reason})\nvec4 mtlx_p{k}(Golpe g) {{ return vec4(1., 0., 1., 1.); }}'); kinds.append('none')
         programs.append({'program': k + 1, 'file': path, 'element': element, 'skipped': reason, 'error': type(e).__name__})
     text = ['// Generated by gen_retina.py from MaterialX %s. Do not edit.' % mx.getVersionString(),
             'struct MxTex { uint64_t dir; uint bordes; };',
+            '// The inputs of the program of the material that was hit: its images (two words each), then its numbers.',
+            'layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer MxDatos { uint d[]; };',
+            'uint64_t g_mx_dat = 0ul;',
+            'float mx_f(uint k) { return g_mx_dat == 0ul ? 0. : uintBitsToFloat(MxDatos(g_mx_dat).d[k]); }',
+            'uint64_t mx_img(uint j) { return g_mx_dat == 0ul ? 0ul : (uint64_t(MxDatos(g_mx_dat).d[2u * j + 1u]) << 32) | uint64_t(MxDatos(g_mx_dat).d[2u * j]); }',
             '// Tangent along u (or v) from the triangle edges and their UV steps, made perpendicular to the shading normal.',
             'vec3 mx_retina_tangent(Golpe g, bool v) {',
             '  float det = g.dt1.x * g.dt2.y - g.dt2.x * g.dt1.y;',
@@ -217,7 +265,7 @@ def main():
             '// Object to world of the instance that was hit, for the nodes that change space.',
             'mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;',
             'vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g;',
-            'struct MxVd { ' + ' '.join(f'{GEOMETRY_TYPE[n]} {n};' for n in GEOMETRY) + ' };', 'MxVd vd;',
+            'struct MxVd { ' + ' '.join(f'{GEOMETRY_TYPE[n]} {n};' for n in GEOMETRY) + ''.join(f' {t} {n};' for n, t in geomprops.items()) + ' };', 'MxVd vd;',
             '// Texels as stored, filtered at the base level; the colour transform is MaterialX code that runs after, as in the reference.',
             'vec4 mx_retina_texture(MxTex t, vec2 uv) { return t.dir == 0ul ? vec4(0.) : vec4(muestra(t.dir, t.bordes, uv, vec2(0.), false), 1.); }', 'vec4 mx_retina_textureLod(MxTex t, vec2 uv, float lod) { return mx_retina_texture(t, uv); }',
             'ivec2 mx_retina_size(MxTex t) { return CON_IMAGENES_VK ? ivec2(uint(t.dir >> 48), uint(t.dir >> 32) & 65535u) : ivec2(Uints(t.dir).d[0], Uints(t.dir).d[1]); }',
@@ -275,7 +323,14 @@ def main():
             elif c == ',' and depth == 0: parts.append(s[start:i].strip()); start = i + 1
         return parts + [s[start:].strip()]
     types, type_of, nodes = [], {}, {}      # types: ('node', function) or ('whole', k)
+    # Materials whose graphs differ only in the values of their inputs get the same code, and are compiled once.
+    canon, same = {}, {}
     for k, body in enumerate(bodies):
+        if kinds[k] != 'none': same[k] = canon.setdefault(re.sub(r'^// Program[^\n]*\n', '', body).replace(f'mtlx_p{k}(', 'mtlx_pX('), k)
+    for k, body in enumerate(bodies):
+        if same.get(k, k) != k:
+            if kinds[k] == 'surface': type_of[k] = type_of[same[k]]
+            bodies[k] = f'// Program {k}: the code of program {same[k]}'; programs[k]['same_as'] = same[k] + 1; continue
         body = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', body)
         body = re.sub(r'\bround\s*\(', 'mx_retina_round(', body)
         body = strip_environment(body)
@@ -304,14 +359,18 @@ def main():
     text += ['  }', '  return vec3(0.);', '}']
     text.append('// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.')
     text.append('void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {')
-    text.append('  vd = MxVd(' + ', '.join(GEOMETRY.values()) + ');')
+    text.append('  vd = MxVd(' + ', '.join(list(GEOMETRY.values()) + [f'{t}(0)' for t in geomprops.values()]) + ');')
     text.append('  u_worldMatrix = mat4(g.o2w); u_worldMatrix[3] = vec4(g.p - g.o2w * g.pr, 1.); u_worldInverseMatrix = inverse(u_worldMatrix);')
     text.append('  u_worldTransposeMatrix = transpose(u_worldMatrix); u_worldInverseTransposeMatrix = transpose(u_worldInverseMatrix);')
+    text.append('  u_viewPosition = g.p - d;   // where the ray came from: a pattern that asks for the view direction gets the ray\'s')
+    text.append('  uint mx_donde = floatBitsToUint(T_._fin.x); g_mx_dat = 0ul;')
+    text.append('  if (mx_donde != 0u) { uint64_t tabla = T_.mats + uint64_t(mx_donde); uint sitio = MxDatos(tabla).d[g.mat]; if (sitio != 0u) g_mx_dat = tabla + 4ul * uint64_t(sitio); }')
     text.append('  uint t = 0u;')
     text.append('  switch (k) {')
     for k, kind in enumerate(kinds):
-        if kind != 'surface': text.append(f'    case {k}u: s.base = mtlx_p{k}(g).rgb; return;')
-        elif types[type_of[k]][0] == 'node': text.append(f'    case {k}u: mtlx_p{k}(g); t = {type_of[k]}u; break;')
+        c = same.get(k, k)
+        if kind != 'surface': text.append(f'    case {k}u: s.base = mtlx_p{c}(g).rgb; return;')
+        elif types[type_of[k]][0] == 'node': text.append(f'    case {k}u: mtlx_p{c}(g); t = {type_of[k]}u; break;')
         else: text.append(f'    case {k}u: t = {type_of[k]}u; break;')
     text += ['    default: s.base = vec3(1., 0., 1.); return;', '  }',
              '  g_mtlx_g = g; g_mtlx_B = base(s.n); u_viewPosition = g.p - d; u_numActiveLightSources = 0;',
@@ -324,6 +383,9 @@ def main():
     text += [f'#undef {m}' for m in dict.fromkeys(macros)]
     open(os.path.join(out, 'mtlx_gen.glsl'), 'w', newline='\n').write('\n'.join(text) + '\n')
     json.dump(programs, open(os.path.join(out, 'programs.json'), 'w'), indent=1)
+    import struct
+    for p in programs:      # what a host passes to retina_set_material_inputs for the values the document gives
+        if p.get('defaults'): open(os.path.join(out, 'inputs_%d.f32' % p['program']), 'wb').write(struct.pack('<%df' % len(p['defaults']), *p['defaults']))
     bad = [p for p in programs if 'skipped' in p]
     print(f'{len(bad)} not generated')
     print('stripped', STRIPPED)

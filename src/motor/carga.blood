@@ -46,7 +46,7 @@ priv struct ImagenGpu {
 
 /// Dónde empieza cada parte dentro del búfer de escena.
 @derive(Copy)
-priv struct Reparto { vk: u64, insts: u64, mats: u64, luces: u64, huesos: u64, formas: u64, humos: u64, cam_mov: u64 = 0, total: u64, opciones: u64, lamparas: u32 = 0 }
+priv struct Reparto { vk: u64, insts: u64, mats: u64, luces: u64, huesos: u64, formas: u64, humos: u64, cam_mov: u64 = 0, total: u64, opciones: u64, lamparas: u32 = 0, datos_mx: u64 = 0, tam_mx: u64 = 0 }
 
 const MAX_LUCES: u64 = 65_536
 
@@ -442,14 +442,17 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
     // Tras las filas de 112 bytes de Mat van dos tablas opcionales, primero Mapas y luego Alfa.
     // Las luces van al final para copiar en cada instante solo los triángulos emisores reales.
     let por_material: u64 = 112 + (if imagenes.len() > 0 { 56u64 } else { 0 }) + (if (opciones & ALFA) != 0 { 8u64 } else { 0 })
-    let huesos = mult(mats + e.materiales.len() * por_material, 64)
+    // Y detrás, las entradas de los programas de MaterialX, si algún material las lleva.
+    let tam_mx = e.tam_datos_programa()
+    let datos_mx = if tam_mx > 0 { mats + e.materiales.len() * por_material } else { 0u64 }
+    let huesos = mult(mats + e.materiales.len() * por_material + tam_mx, 64)
     let formas = mult(huesos + n_huesos.to_u64() * 48, 64)
     let humos = mult(formas + n_pesos.to_u64() * 4 + 16, 64)
     let cam_mov = mult(humos + e.humos.len() * 96, 64)
     let cristales = if con_fotones { no * 16 } else { 0u64 }
     let luces = mult(inicio_cristales(cam_mov) + cristales, 64)
     let total = mult(luces + MAX_LUCES * 72 + TAM_TRAMOS, 64)
-    let r = Reparto { vk, insts, mats, luces, huesos, formas, humos, cam_mov, total, opciones, lamparas }
+    let r = Reparto { vk, insts, mats, luces, huesos, formas, humos, cam_mov, total, opciones, lamparas, datos_mx, tam_mx }
     let panorama: u64 = 0
     if e.panorama.pixeles.len() > 0 {
         // La tabla para buscar va justo detrás de los píxeles (cielo.glsl)

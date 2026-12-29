@@ -121,6 +121,15 @@ priv fn plan_fotos(e: Escena, modo: FiltroImagenes) -> PlanFotos fails { motor.g
             }
             usos[k] = usos[k] | uso
         }
+        // Las de un programa de MaterialX se leen con sus tres canales tal cual, repitiendo: el programa decide los bordes.
+        for j in 0..m.n_mapas_programa.to_u64() {
+            let k = e.imagenes_programa[m.mapas_programa.to_u64() + j].to_u64()
+            if k == 0 { continue }
+            if k >= usos.len() { fail motor.gpu.Error { donde: "imagen $k fuera de la escena", codigo: 0 } }
+            if usos[k] != 0 && dirs[k].bordes != 0 { nativas = false }
+            dirs[k].bordes = 0
+            usos[k] = usos[k] | COMO_NORMAL
+        }
     }
     if !alguna { return PlanFotos { usos: [], imagenes: [], lotes: [] } }
     for i in 1..usos.len() {

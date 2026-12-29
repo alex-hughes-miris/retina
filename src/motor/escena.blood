@@ -175,6 +175,12 @@ pub struct Material {
     /// Programa de MaterialX que calcula la superficie, contado desde 1. Con 0, ninguno. Solo lo entiende un trazador
     /// compilado con MTLX, que lleva el código generado para cada programa (shaders/materiales/patrones.glsl).
     pub programa: u32 = 0
+    /// Entradas del programa: `n_datos` números de `Escena.datos_programa` desde `datos`, en el orden que da quien lo generó.
+    pub datos: u32 = 0
+    pub n_datos: u32 = 0
+    /// Imágenes que lee el programa: `n_mapas_programa` de `Escena.imagenes_programa` desde `mapas_programa`. Se leen como están guardadas.
+    pub mapas_programa: u32 = 0
+    pub n_mapas_programa: u32 = 0
     pub escala: f32 = 1.0
     /// Cristal de pared fina: refleja y tiñe, pero no desvía.
     pub fino: bool = false
@@ -211,7 +217,7 @@ pub fn Material.usa_alfa(m: Material) -> bool { m.alfa != .Opaco || m.opacidad <
 pub fn Material.transparente(m: Material) -> bool { m.fino || m.llama || m.sin_sombra || m.usa_alfa() }
 pub fn Material.con_texturas(m: Material) -> bool {
     m.mapa_base.imagen != 0 || m.mapa_emision.imagen != 0 || m.mapa_metal_rugosidad.imagen != 0 || m.mapa_normal.imagen != 0 ||
-        m.mapa_normal_barniz.imagen != 0
+        m.mapa_normal_barniz.imagen != 0 || m.n_mapas_programa > 0
 }
 
 pub struct Objeto {
@@ -375,6 +381,17 @@ pub struct Escena {
     /// Cómo llamar a cada pieza y a cada material desde fuera (`abierto.blood`). Varias piezas pueden compartir nombre.
     pub nombres_objeto: Vec<Nombre> = []
     pub nombres_material: Vec<Nombre> = []
+    /// Entradas de los programas de MaterialX de todos los materiales, seguidas. Cada material dice cuáles son las suyas.
+    pub datos_programa: Vec<f32> = []
+    pub imagenes_programa: Vec<u32> = []
+}
+
+/// Bytes de la tabla de entradas de los programas: una palabra por material, que dice dónde empiezan las suyas, y después las
+/// imágenes (dos palabras cada una) y los números de cada material con programa. Cero si ninguno lleva entradas.
+pub fn Escena.tam_datos_programa(e: Escena) -> u64 {
+    let n: u64 = 0
+    for m in e.materiales { if m.programa > 0 { n += m.n_mapas_programa.to_u64() * 8 + m.n_datos.to_u64() * 4 } }
+    if n == 0 { 0 } else { n + e.materiales.len() * 4 }
 }
 
 pub struct Nombre { pub nombre: str, pub que: u64 }

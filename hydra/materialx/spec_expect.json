@@ -102,5 +102,61 @@
    0.8
   ],
   "why": "an image that cannot be read gives the default value of the node"
+ },
+ "geompropvalue.mtlx::geompropvalue_integer_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "geompropvalue.mtlx::geompropvalue_float_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "geompropvalue.mtlx::geompropvalue_color3_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "geompropvalue.mtlx::geompropvalue_color4_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "geompropvalue.mtlx::geompropvalue_vector2_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "geompropvalue.mtlx::geompropvalue_vector3_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
+ },
+ "geompropvalue.mtlx::geompropvalue_vector4_out": {
+  "value": [
+   0,
+   0,
+   0
+  ],
+  "why": "a geometric property the geometry does not have gives the node's default input, zero here; MaterialX's renderer draws nothing for these"
  }
 }

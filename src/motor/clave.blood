@@ -147,6 +147,12 @@ priv fn suma_instante(mut h: Clave, p: u64, r: Reparto, e: Escena, huesos: u64, 
         }
     }
     if (r.opciones & ALFA) != 0 { h.tramo(q, 8 * nm) }
+    for m in e.materiales {
+        if m.programa == 0 { continue }
+        // Como arriba, los índices de las imágenes y no sus direcciones.
+        for j in 0..m.n_mapas_programa.to_u64() { h.dato(e.imagenes_programa[m.mapas_programa.to_u64() + j].to_u64()) }
+        for j in 0..m.n_datos.to_u64() { h.dato(std.f32.to_bits(e.datos_programa[m.datos.to_u64() + j]).to_u64()) }
+    }
     h.tramo(p + r.huesos, 48 * huesos)
     h.tramo(p + r.formas, 4 * pesos)
     h.tramo(p + r.humos, 96 * e.humos.len())

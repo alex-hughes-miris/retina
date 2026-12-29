@@ -88,6 +88,12 @@ int main(int argc, char **argv) {
     uint32_t grey = material(.6f, .6f, .6f, .7f, 0, 0, 0, 0);
     g_ior = (float)atof(argv[13]); g_program = (float)atof(argv[7]);
     uint32_t test = material((float)atof(argv[8]), (float)atof(argv[9]), (float)atof(argv[10]), (float)atof(argv[11]), (float)atof(argv[12]), 0, 0, 0);
+    if (getenv("MX_INPUTS")) {   // the values of the program's inputs, as the generator wrote them (inputs_<program>.f32)
+        static float values[65536]; size_t n = 0;
+        FILE *f = fopen(getenv("MX_INPUTS"), "rb");
+        if (f) { n = fread(values, sizeof(float), 65536, f); fclose(f); }
+        check(retina_set_material_inputs(engine, test, values, n, NULL, 0), "set_material_inputs");
+    }
     g_ior = 1.5f; g_program = 0;
     uint32_t lamp = material(0, 0, 0, .5f, 0, 20, 16, 10);
     place(box(6, .05f, 6), grey, 0, -.05f, 0);

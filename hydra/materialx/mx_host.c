@@ -1,4 +1,4 @@
-// mx_host <shader folder> <out.f32> <program, from 1> <size> <samples> <tracer> [image.rgba]
+// mx_host <shader folder> <out.f32> <program, from 1> <size> <samples> <tracer> [image.rgba ...]
 // One quad that fills the frame, its object-space points on a tilted plane, drawn with a MaterialX program.
 // Writes the albedo plane as size*size*3 floats, top row first. With MX_LIT=x,y,z in the environment the quad is lit
 // by one distant light of irradiance 1 from that world direction and nothing else (no sky, no bounces, exact mode), and the
@@ -25,18 +25,23 @@ int main(int argc, char **argv) {
     if (argc < 7) { fprintf(stderr, "usage\n"); return 2; }
     const uint32_t program = (uint32_t)atoi(argv[3]), size = (uint32_t)atoi(argv[4]), samples = (uint32_t)atoi(argv[5]);
     check(retina_new(&engine), "new");
-    uint32_t image = 0;
-    if (argc > 7) {
-        FILE *f = fopen(argv[7], "rb");
+    uint32_t images[64] = {0}; size_t n_images = 0;
+    for (int k = 7; k < argc && n_images < 64; k++) {
+        if (!strcmp(argv[k], "-")) { images[n_images++] = 0; continue; }   // a slot with no image: the program draws its default
+        FILE *f = fopen(argv[k], "rb");
         uint32_t wh[2];
-        if (!f || fread(wh, 4, 2, f) != 2) { fprintf(stderr, "cannot read %s\n", argv[7]); return 1; }
+        if (!f || fread(wh, 4, 2, f) != 2) { fprintf(stderr, "cannot read %s\n", argv[k]); return 1; }
         size_t n = (size_t)wh[0] * wh[1] * 4;
         uint8_t *px = malloc(n);
         if (fread(px, 1, n, f) != n) { fprintf(stderr, "short image\n"); return 1; }
         fclose(f);
-        check(retina_add_image(engine, wh[0], wh[1], px, n, &image), "add_image");
+        check(retina_add_image(engine, wh[0], wh[1], px, n, &images[n_images++]), "add_image");
         free(px);
     }
+    // MX_INPUTS: the file of floats the generator wrote for this program (inputs_<program>.f32). With it the program reads
+    // its values and images from the material; without it they are constants in its code and the one image goes in a map slot.
+    const char *inputs = getenv("MX_INPUTS");
+    uint32_t image = inputs ? 0 : images[0];
     float m[RETINA_MATERIAL_FLOATS] = {0};
     m[RETINA_MATERIAL_BASE_COLOR] = m[RETINA_MATERIAL_BASE_COLOR + 1] = m[RETINA_MATERIAL_BASE_COLOR + 2] = 1.f;
     m[RETINA_MATERIAL_SUBSURFACE_RADIUS] = 0.01f; m[RETINA_MATERIAL_SUBSURFACE_RADIUS + 1] = 0.005f; m[RETINA_MATERIAL_SUBSURFACE_RADIUS + 2] = 0.003f;
@@ -47,6 +52,12 @@ int main(int argc, char **argv) {
     m[RETINA_MATERIAL_PROGRAM] = (float)program;
     uint32_t mat = 0;
     check(retina_add_material(engine, m, RETINA_MATERIAL_FLOATS, &mat), "add_material");
+    if (inputs) {
+        static float values[65536]; size_t n = 0;
+        FILE *f = fopen(inputs, "rb");
+        if (f) { n = fread(values, sizeof(float), 65536, f); fclose(f); }   // no file: a program with no numbers
+        check(retina_set_material_inputs(engine, mat, values, n, images, n_images), "set_material_inputs");
+    }
 
     // Object space: P(u, v) = O + L (u a + v b). World: ((2u - 1), (2v - 1), 0), so the transform is not the identity.
     const float O[3] = {.3f, -.2f, .5f}, a[3] = {.8f, .36f, .48f}, b[3] = {-.6f, .48f, .64f}, c[3] = {0.f, -.8f, .6f}, L = 1.7f, s = 2.f / L;
