@@ -223,6 +223,10 @@ vec3 evalua_capas(Capas c, vec3 o, vec3 i, float sin_difuso, bool del_espejo, ou
   }
   // `precise`: el controlador redondea igual esta suma en cada variante del trazador, y la imagen no cambia al adaptarlo.
   precise vec3 f = vec3(bar) + (1. - Fc) * (F * c.mas * D * G2 / (4. * co) + c.dif * (1. - sobre) * (1. - sin_difuso) * ci / PI);
+#ifdef MTLX
+  // Un programa de superficie de MaterialX da la respuesta. Las capas de Retina solo eligen por dónde se sigue (pdf).
+  if (g_mtlx_prog != 0u) f = mtlx_evalua(o, i);
+#endif
   if (CON_TELA && c.pt > 0.) { float r = peina(c.pelo, o, i); f = f * c.pelo.resto + c.pelo.color * r; pdf += c.pt * r; }
   return f;
 }

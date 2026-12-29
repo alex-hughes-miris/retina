@@ -26,6 +26,9 @@ vec2 direccion_emision(uint marcas, vec3 n, vec3 d) {
 #endif
 Sup superficie(Golpe g, vec3 d) {
   Mat m = Mats(T_.mats).d[g.mat];
+#ifdef MTLX
+  g_mtlx_prog = 0u;
+#endif
   Sup s; s.base = m.base; s.emision = m.emision; s.rug = m.rugosidad; s.metal = m.metal; s.trans = m.transmision; s.sss = m.sss;
   s.barniz = m.barniz; s.barniz_rug = m.barniz_rug; s.ior = m.ior; s.radio = m.sss_radio; s.n = g.ns; s.marcas = m.marcas; s.vista = m.a_la_vista; s.f0 = vec3(-1.); s.tela = CON_TELA ? m.tela : vec3(0.); s.tela_rug = m.tela_rug;
   s.hoja = 0.; if (CON_HOJA && (m.marcas & M_HOJA) != 0u) { s.hoja = m.sss; s.sss = 0.; }

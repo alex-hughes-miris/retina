@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <oren_nayar_diffuse_bsdf name="d0" type="BSDF">
+    <input name="color" type="color3" value="0.8, 0.3, 0.2" />
+    <input name="roughness" type="float" value="0" />
+  </oren_nayar_diffuse_bsdf>
+  <surface name="s_diffuse" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="d0" />
+  </surface>
+  <conductor_bsdf name="c0" type="BSDF">
+    <input name="roughness" type="vector2" value="0.1, 0.1" />
+  </conductor_bsdf>
+  <surface name="s_glossy" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="c0" />
+  </surface>
+</materialx>
