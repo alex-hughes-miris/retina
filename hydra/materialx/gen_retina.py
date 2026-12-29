@@ -26,7 +26,8 @@ GLSL_TYPE = {'float': 'float', 'integer': 'int', 'boolean': 'bool', 'color3': 'v
              'vector3': 'vec3', 'vector4': 'vec4', 'matrix33': 'mat3', 'matrix44': 'mat4', 'string': 'int'}
 GEOMETRY_TYPE = {n: ('vec2' if n == 'texcoord_0' else 'vec3') for n in GEOMETRY}
 CLOSURE_ZERO = {'EDF': 'EDF(0.0)', 'BSDF': 'BSDF(vec3(0.0), vec3(1.0))', 'VDF': 'BSDF(vec3(0.0), vec3(1.0))'}   # unconnected closure inputs
-SUPPLIED = {'u_viewPosition', 'u_numActiveLightSources', 'u_lightData', 'u_refractionTwoSided'}
+SUPPLIED = {'u_viewPosition', 'u_numActiveLightSources', 'u_lightData', 'u_refractionTwoSided',
+            'u_worldMatrix', 'u_worldInverseMatrix', 'u_worldTransposeMatrix', 'u_worldInverseTransposeMatrix'}
 ADDRESS = {'periodic': 0, 'mirror': 2, 'clamp': 1, 'constant': 1}   # Retina: 0 repeats, 2 mirrors, others clamp
 MAP_SLOTS = ['metal_rugosidad']   # the one slot whose texels Retina keeps as stored; more images need their own table
 
@@ -112,7 +113,9 @@ def literal(glsl_type, value):
     if value is None: return f'{glsl_type}(0)'
     v = value.getValueString()
     if glsl_type == 'bool': return 'true' if v.lower() == 'true' else 'false'
-    if glsl_type == 'int': return str(int(v))
+    if glsl_type == 'int':
+        try: return str(int(v))
+        except ValueError: return '0'   # a string input (a space, a property name): MaterialX reads it when it generates, the code does not
     parts = [repr(float(p)) for p in v.split(',')]
     return f'{glsl_type}({", ".join(parts)})'
 
@@ -211,14 +214,29 @@ def main():
             '// What MaterialX calls the vertex data, filled from the hit before a program runs. Its node graphs read it as a global.',
             '// What a MaterialX surface shader reads from its renderer: where the eye is and how many lights there are.',
             'vec3 u_viewPosition; int u_numActiveLightSources = 0; const bool u_refractionTwoSided = false;',
+            '// Object to world of the instance that was hit, for the nodes that change space.',
+            'mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;',
             'vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g;',
             'struct MxVd { ' + ' '.join(f'{GEOMETRY_TYPE[n]} {n};' for n in GEOMETRY) + ' };', 'MxVd vd;',
             '// Texels as stored, filtered at the base level; the colour transform is MaterialX code that runs after, as in the reference.',
             'vec4 mx_retina_texture(MxTex t, vec2 uv) { return t.dir == 0ul ? vec4(0.) : vec4(muestra(t.dir, t.bordes, uv, vec2(0.), false), 1.); }', 'vec4 mx_retina_textureLod(MxTex t, vec2 uv, float lod) { return mx_retina_texture(t, uv); }',
-            'ivec2 mx_retina_textureSize(MxTex t, int lod) { return t.dir == 0ul ? ivec2(1) : max(ivec2(Uints(t.dir).d[0], Uints(t.dir).d[1]) >> lod, ivec2(1)); }',
+            'ivec2 mx_retina_size(MxTex t) { return CON_IMAGENES_VK ? ivec2(uint(t.dir >> 48), uint(t.dir >> 32) & 65535u) : ivec2(Uints(t.dir).d[0], Uints(t.dir).d[1]); }',
+            '// An image node: address modes are MaterialX\'s (0 constant, 1 clamp, 2 periodic, 3 mirror). Outside a constant edge, or with no image, the default.',
+            '// The coordinate is folded here so that a repeating lookup reads the right texels, whichever way Retina holds its images.',
+            'float mx_retina_eje(float t, int m, int n) {',
+            '  if (m == 2) return t;',
+            '  if (m == 3) t = 1. - abs(2. * fract(.5 * t) - 1.);',
+            '  float h = .5 / float(n); return clamp(t, h, 1. - h);', '}',
+            'vec4 mx_retina_image(MxTex t, vec2 uv, int ua, int va, vec4 d) {',
+            '  if (t.dir == 0ul || (ua == 0 && (uv.x < 0. || uv.x > 1.)) || (va == 0 && (uv.y < 0. || uv.y > 1.))) return d;',
+            '  ivec2 n = mx_retina_size(t); uv = vec2(mx_retina_eje(uv.x, ua, n.x), mx_retina_eje(uv.y, va, n.y));',
+            '  return CON_IMAGENES_VK ? nativa(t.dir, uv, 0.) : vec4(muestra(t.dir, 0u, uv, vec2(0.), false), 1.);', '}',
+            'ivec2 mx_retina_textureSize(MxTex t, int lod) { return t.dir == 0ul ? ivec2(1) : max(mx_retina_size(t) >> lod, ivec2(1)); }',
             '// A path tracer has no screen-space derivatives. These stand in until the hit record carries the footprint of each input.',
             'float mx_retina_dFdx(float x) { return 0.; } vec2 mx_retina_dFdx(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdx(vec3 x) { return vec3(0.); }',
             'float mx_retina_dFdy(float x) { return 0.; } vec2 mx_retina_dFdy(vec2 x) { return vec2(0.); } vec3 mx_retina_dFdy(vec3 x) { return vec3(0.); }',
+            '// The specification defines round as floor(in + 0.5). GLSL leaves the direction at one half to the driver.',
+            'float mx_retina_round(float x) { return floor(x + .5); } vec2 mx_retina_round(vec2 x) { return floor(x + .5); } vec3 mx_retina_round(vec3 x) { return floor(x + .5); } vec4 mx_retina_round(vec4 x) { return floor(x + .5); }',
             'float mx_retina_fwidth(float x) { return 0.; } vec2 mx_retina_fwidth(vec2 x) { return vec2(0.); } vec3 mx_retina_fwidth(vec3 x) { return vec3(0.); }', '']
     lights = ['// The one light of a surface shader is the direction Retina asks about, with radiance 1.',
               'LightData u_lightData[1];',
@@ -231,6 +249,14 @@ def main():
     joined = re.sub(r'\bsampler2D\b', 'MxTex', joined)
     joined = re.sub(r'\b(texture|textureLod|textureSize)\s*\(', r'mx_retina_\1(', joined)
     joined = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', joined)
+    joined = re.sub(r'\bround\s*\(', 'mx_retina_round(', joined)
+    # The image nodes get their address modes and default colour as arguments, which the renderer of MaterialX's own GLSL
+    # applies as sampler state. Here the lookup itself applies them.
+    def image_node(m):
+        kind = re.search(r'\b(float|vec2|vec3|vec4)\s+defaultval\b', m.group(0)).group(1)
+        d = {'float': 'vec4(defaultval)', 'vec2': 'vec4(defaultval, 0., 1.)', 'vec3': 'vec4(defaultval, 1.)', 'vec4': 'defaultval'}[kind]
+        return m.group(0).replace('mx_retina_texture(tex_sampler, uv)', f'mx_retina_image(tex_sampler, uv, uaddressmode, vaddressmode, {d})')
+    joined = re.sub(r'void mx_image_\w+\([^)]*\)\s*\{[^}]*\}', image_node, joined)
     text += [joined, '']
     # A surface program that ends in one call of a surface node (standard_surface and the like) is split there: the program
     # only fills that call's arguments, once per hit, and the call itself is shared by every program that uses the node.
@@ -251,6 +277,7 @@ def main():
     types, type_of, nodes = [], {}, {}      # types: ('node', function) or ('whole', k)
     for k, body in enumerate(bodies):
         body = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', body)
+        body = re.sub(r'\bround\s*\(', 'mx_retina_round(', body)
         body = strip_environment(body)
         if kinds[k] == 'surface':
             m = re.search(r'\n[ \t]*(\w+)\((.*), (\w+)\);\n[ \t]*\w+ = vec4\(\3\.color, 1\.0\);\n[ \t]*return vec4\(\w+\);\n\}$', body)
@@ -278,6 +305,8 @@ def main():
     text.append('// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.')
     text.append('void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {')
     text.append('  vd = MxVd(' + ', '.join(GEOMETRY.values()) + ');')
+    text.append('  u_worldMatrix = mat4(g.o2w); u_worldMatrix[3] = vec4(g.p - g.o2w * g.pr, 1.); u_worldInverseMatrix = inverse(u_worldMatrix);')
+    text.append('  u_worldTransposeMatrix = transpose(u_worldMatrix); u_worldInverseTransposeMatrix = transpose(u_worldInverseMatrix);')
     text.append('  uint t = 0u;')
     text.append('  switch (k) {')
     for k, kind in enumerate(kinds):

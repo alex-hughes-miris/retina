@@ -1,0 +1,106 @@
+{
+ "math.mtlx::round_float_nodegraph/out": {
+  "value": [
+   1,
+   1,
+   1
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "math.mtlx::round_vector2_nodegraph/out": {
+  "value": [
+   0,
+   1,
+   0
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "math.mtlx::round_vector3_nodegraph/out": {
+  "value": [
+   0,
+   1,
+   0
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "math.mtlx::round_vector4_nodegraph/out": {
+  "value": [
+   0,
+   1,
+   0
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "math.mtlx::round_color3_nodegraph/out": {
+  "value": [
+   0,
+   1,
+   0
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "math.mtlx::round_color4_nodegraph/out": {
+  "value": [
+   0,
+   1,
+   0
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "math.mtlx::round_integer_nodegraph/out": {
+  "value": [
+   1,
+   1,
+   1
+  ],
+  "why": "round is floor(in + 0.5) in the specification; GLSL round() leaves one half to the driver"
+ },
+ "image_default.mtlx::image_color4_output": {
+  "value": [
+   0.8,
+   0.2,
+   0.2
+  ],
+  "why": "an image that cannot be read gives the default value of the node"
+ },
+ "image_default.mtlx::image_color3_output": {
+  "value": [
+   0.8,
+   0.2,
+   0.2
+  ],
+  "why": "an image that cannot be read gives the default value of the node"
+ },
+ "image_default.mtlx::image_vector4_output": {
+  "value": [
+   0.8,
+   0.2,
+   0.2
+  ],
+  "why": "an image that cannot be read gives the default value of the node"
+ },
+ "image_default.mtlx::image_vector3_output": {
+  "value": [
+   0.8,
+   0.2,
+   0.2
+  ],
+  "why": "an image that cannot be read gives the default value of the node"
+ },
+ "image_default.mtlx::image_vector2_output": {
+  "value": [
+   0.8,
+   0.2,
+   0
+  ],
+  "why": "an image that cannot be read gives the default value of the node"
+ },
+ "image_default.mtlx::image_float_output": {
+  "value": [
+   0.8,
+   0.8,
+   0.8
+  ],
+  "why": "an image that cannot be read gives the default value of the node"
+ }
+}

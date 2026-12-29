@@ -1,6 +1,9 @@
 """ref_quad.py <out folder> <size> <supersample> <file.mtlx>::<element> ...
 Reference for pattern graphs: MaterialX's GLSL renderer draws the test quad of mx_host.c with an orthographic camera
 that looks straight at it, so pixel (i, j) covers the same object-space points and UVs as in Retina. Unlit.
+With REF_LIGHT=x,y,z (the direction to a distant light, in the world of mx_host.c) surfaces are lit by that light alone,
+with no environment, through the same perspective camera as mx_host.c, so view and light directions agree per pixel.
+The quad has the object-to-world transform of mx_host.c, so world-space nodes see the same numbers.
 Saves <index>.npy (size x size x 3 float32, top row first), filtered down from size*supersample with Retina's pixel filter."""
 import sys, os
 import numpy as np
@@ -22,16 +25,34 @@ N = size * ss
 renderer = mg.GlslRenderer.create(N, N, mr.BaseType.FLOAT); renderer.initialize()
 images = mg.GLTextureHandler.create(mr.StbImageLoader.create()); renderer.setImageHandler(images)
 geom = renderer.getGeometryHandler(); geom.addLoader(mr.TinyObjLoader.create()); geom.loadGeometry(mx.FilePath(obj), False)
-centre = O + L * .5 * (a + b); eye = centre + 5. * c
+# The world of mx_host.c: the quad is the square from -1 to 1 at z = 0, seen from (0, 0, 10) with y up.
+A = (2. / L) * np.array([a, b, c]); t0 = np.array([-1., -1., 0.]) - A @ O
+world = mx.Matrix44(*[float(x) for x in np.concatenate([np.concatenate([A.T, np.zeros((3, 1))], axis=1), [[t0[0], t0[1], t0[2], 1.]]]).ravel()])
+D = 10.
 cam = mr.Camera.create()
-cam.setWorldMatrix(mx.Matrix44.IDENTITY)
-cam.setViewMatrix(mr.Camera.createViewMatrix(mx.Vector3(*eye), mx.Vector3(*centre), mx.Vector3(*b)))
-h = .9 * L / 2   # the frame shows the middle 90 % of the quad, so no pixel sees past its edge
-cam.setProjectionMatrix(mr.Camera.createOrthographicMatrix(-h, h, -h, h, .1, 20.))
+cam.setWorldMatrix(world)
+cam.setViewMatrix(mr.Camera.createViewMatrix(mx.Vector3(0, 0, D), mx.Vector3(0, 0, 0), mx.Vector3(0, 1, 0)))
+h = .9   # the frame shows the middle 90 % of the quad, so no pixel sees past its edge
+light = os.environ.get('REF_LIGHT')
+if light:
+    near = .1; k = h * near / D
+    cam.setProjectionMatrix(mr.Camera.createPerspectiveMatrix(-k, k, -k, k, near, 40.))
+else:
+    cam.setProjectionMatrix(mr.Camera.createOrthographicMatrix(-h, h, -h, h, .1, 20.))
 renderer.setCamera(cam)
 gen = gg.GlslShaderGenerator.create(); ctx = gs.GenContext(gen); ctx.registerSourceCodeSearchPath(search)
 cms = gs.DefaultColorManagementSystem.create(gen.getTarget()); cms.loadLibrary(stdlib); gen.setColorManagementSystem(cms)
 ctx.getOptions().targetColorSpaceOverride = 'lin_rec709'
+handler = None
+if light:
+    to = np.array([float(x) for x in light.split(',')]); to /= np.linalg.norm(to)
+    # The environment stays in the shader (without it MaterialX reads a uniform it does not declare) and is switched off below.
+    ctx.getOptions().hwMaxActiveLightSources = 1
+    rig = mx.createDocument(); rig.importLibrary(stdlib)
+    lamp = rig.addNode('directional_light', 'the_light', 'lightshader')
+    lamp.setInputValue('direction', mx.Vector3(*(-to))); lamp.setInputValue('color', mx.Color3(1, 1, 1)); lamp.setInputValue('intensity', 1.0)
+    handler = mr.LightHandler.create(); handler.setLightSources([lamp]); handler.registerLights(rig, [lamp], ctx)
+    handler.setDirectLighting(True); handler.setIndirectLighting(False)
 import json
 if specs[0].endswith('.json'):   # programs.json of gen_retina.py: the reference of each generated program, named by its number
     todo = [(r['program'], r['file'], r['element']) for r in json.load(open(specs[0])) if 'skipped' not in r]
@@ -42,7 +63,7 @@ for number, path, element in todo:
         doc = mx.createDocument(); mx.readFromXmlFile(doc, path, search); doc.importLibrary(stdlib)
         shader = gen.generate('r%d' % number, doc.getDescendant(element), ctx)
         sp = mx.FileSearchPath(os.path.dirname(os.path.abspath(path))); sp.append(os.path.join(ROOT, 'resources/Images')); sp.append(ROOT); images.setSearchPath(sp)
-        renderer.setLightHandler(None)
+        renderer.setLightHandler(handler)
         renderer.createProgram(shader); renderer.validateInputs(); renderer.setSize(N, N); renderer.render()
         img = renderer.captureImage(None)
         px = np.array([[img.getTexelColor(x, y).asTuple()[:3] for x in range(N)] for y in range(N)], dtype=np.float64)[::-1]
@@ -54,3 +75,4 @@ for number, path, element in todo:
         if len(todo) < 20: print(number, element, px.mean(axis=(0, 1)))
     except Exception as e:
         print('FAILED', number, element, str(e).split('\n')[0][:160])
+        if os.environ.get('REF_WHY'): print(str(e)[:3000])

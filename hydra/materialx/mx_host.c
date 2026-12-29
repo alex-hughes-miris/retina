@@ -1,6 +1,8 @@
 // mx_host <shader folder> <out.f32> <program, from 1> <size> <samples> <tracer> [image.rgba]
 // One quad that fills the frame, its object-space points on a tilted plane, drawn with a MaterialX program.
-// Writes the albedo plane as size*size*3 floats, top row first. image.rgba: two uint32 (width, height) and RGBA bytes.
+// Writes the albedo plane as size*size*3 floats, top row first. With MX_LIT=x,y,z in the environment the quad is lit
+// by one distant light of irradiance 1 from that world direction and nothing else (no sky, no bounces, exact mode), and the
+// light plane is written: the response of a surface program for that light, plus its emission. image.rgba: two uint32 (width, height) and RGBA bytes.
 #define _CRT_SECURE_NO_WARNINGS
 #include "retina.h"
 #include <math.h>
@@ -64,8 +66,18 @@ int main(int argc, char **argv) {
 
     const float D = 10.f, eye[3] = {0, 0, D}, target[3] = {0, 0, 0}, white[3] = {1, 1, 1};
     check(retina_set_camera(engine, eye, 3, target, 3, 0, 2.f * atanf(.9f / D) * 57.29577951308232f, 0, 0), "set_camera");
-    check(retina_set_sky(engine, white, 3, white, 3, white, 3), "set_sky");
-    check(retina_configure(engine, size, size, 1, samples, 2, 0), "configure");
+    const char *lit = getenv("MX_LIT");
+    if (lit) {
+        float to[3] = {0, 0, 1}; const float black[3] = {0, 0, 0};
+        if (sscanf(lit, "%f,%f,%f", &to[0], &to[1], &to[2]) != 3) { fprintf(stderr, "MX_LIT=x,y,z\n"); return 2; }
+        check(retina_set_sky(engine, black, 3, black, 3, black, 3), "set_sky");
+        check(retina_set_sun(engine, to, 3, white, 3, 0.f), "set_sun");
+        check(retina_set_exact(engine, 1), "set_exact");
+        check(retina_configure(engine, size, size, 1, samples, 0, 0), "configure");
+    } else {
+        check(retina_set_sky(engine, white, 3, white, 3, white, 3), "set_sky");
+        check(retina_configure(engine, size, size, 1, samples, 2, 0), "configure");
+    }
     check(retina_set_tracer(engine, (uint32_t)atoi(argv[6])), "set_tracer");
     double t0 = now();
     check(retina_open(engine, (const uint8_t *)argv[1], strlen(argv[1])), "open");
@@ -76,7 +88,7 @@ int main(int argc, char **argv) {
     double t3 = now();
     size_t n = (size_t)size * size * 3;
     float *out = malloc(n * sizeof *out);
-    check(retina_read_plane(engine, RETINA_PLANE_ALBEDO, out, n), "read_plane");
+    check(retina_read_plane(engine, lit ? RETINA_PLANE_LIGHT : RETINA_PLANE_ALBEDO, out, n), "read_plane");
     FILE *f = fopen(argv[2], "wb");
     if (!f || fwrite(out, sizeof *out, n, f) != n) { fprintf(stderr, "cannot write %s\n", argv[2]); return 1; }
     fclose(f);
