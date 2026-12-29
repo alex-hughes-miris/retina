@@ -45,6 +45,10 @@ struct HdRetinaSurface {
     /// Name of the texture coordinate set the textures read, when a reader names one.
     std::string stName;
     HdRetinaTexture diffuseTexture, emissiveTexture, roughnessTexture, metallicTexture, opacityTexture, normalTexture, iorTexture;
+    /// The MaterialX document of a network that is not a UsdPreviewSurface; empty for one that is.
+    std::string materialx;
+    /// The shader node of that document the surface ends in.
+    std::string materialxNode;
 };
 
 class HdRetinaMaterial final : public HdMaterial {

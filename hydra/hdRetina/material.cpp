@@ -7,6 +7,12 @@
 #include "pxr/imaging/hd/sceneDelegate.h"
 #include "pxr/usd/sdf/assetPath.h"
 
+#ifdef HDRETINA_MATERIALX
+#include "pxr/base/tf/getenv.h"
+#include "pxr/imaging/hdMtlx/hdMtlx.h"
+#include <MaterialXFormat/XmlIo.h>
+#endif
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 TF_DEFINE_PRIVATE_TOKENS(
@@ -175,6 +181,51 @@ void HdRetinaMaterial::Sync(HdSceneDelegate *sceneDelegate, HdRenderParam *rende
                         surface.stName = t->stName;
                     }
                 }
+#ifdef HDRETINA_MATERIALX
+            } else if (node != network.nodes.end() && HdMtlxGetNodeDef(node->second.nodeTypeId)) {
+                try {
+                    HdMtlxTexturePrimvarData data;
+                    MaterialX::DocumentPtr document = HdMtlxCreateMtlxDocumentFromHdNetwork(
+                        network, node->second, terminal->second.upstreamNode, GetId(), HdMtlxStdLibraries(), &data);
+                    // Image inputs carry the path as written; whoever reads the document needs the file it resolved to.
+                    for (SdfPath const &path : data.hdTextureNodes) {
+                        auto texture = network.nodes.find(path);
+                        MaterialX::ElementPtr found;
+                        for (MaterialX::ElementPtr e : document->traverseTree()) {
+                            if (e->isA<MaterialX::Node>() && e->getName() == path.GetName()) {
+                                found = e;
+                                break;
+                            }
+                        }
+                        if (texture == network.nodes.end() || !found) {
+                            continue;
+                        }
+                        for (auto const &parameter : texture->second.parameters) {
+                            MaterialX::InputPtr input = found->asA<MaterialX::Node>()->getInput(parameter.first.GetString());
+                            if (input && parameter.second.IsHolding<SdfAssetPath>()) {
+                                SdfAssetPath const &asset = parameter.second.UncheckedGet<SdfAssetPath>();
+                                input->setValueString(asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath());
+                            }
+                        }
+                    }
+                    // The shader node carries the name hdMtlx gave it, which the material node points at.
+                    for (MaterialX::NodePtr material : document->getMaterialNodes()) {
+                        if (MaterialX::InputPtr shader = material->getInput("surfaceshader")) {
+                            surface.materialxNode = shader->getNodeName();
+                        }
+                    }
+                    // Without the standard libraries, which whoever reads it loads again.
+                    MaterialX::XmlWriteOptions options;
+                    options.elementPredicate = [](MaterialX::ConstElementPtr e) { return !e->hasSourceUri(); };
+                    surface.materialx = MaterialX::writeToXmlString(document, &options);
+                    const std::string dump = TfGetenv("HDRETINA_MATERIALX_DUMP");
+                    if (!dump.empty()) {
+                        MaterialX::writeToXmlFile(document, dump + "/" + HdMtlxCreateNameFromPath(GetId()) + ".mtlx", &options);
+                    }
+                } catch (std::exception const &e) {
+                    TF_WARN("hdRetina: %s: no MaterialX document: %s", GetId().GetText(), e.what());
+                }
+#endif
             } else if (node != network.nodes.end()) {
                 TF_WARN("hdRetina: %s uses %s; only UsdPreviewSurface is understood", GetId().GetText(),
                         node->second.nodeTypeId.GetText());

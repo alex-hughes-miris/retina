@@ -135,6 +135,21 @@ Usdviewq.Launcher().Run()' --renderer Retina --camera /World/Camera hydra/test/a
 
 `HDRETINA_SHADER_DIR` overrides where the compiled shaders are read from.
 
+## MaterialX (experimental)
+
+Built against an OpenUSD that has MaterialX, the delegate can run MaterialX surface networks. It is off unless asked for:
+
+| Variable | Effect |
+|---|---|
+| `HDRETINA_MATERIALX=1` | Ask Hydra for the `mtlx` network of each material. A material that has both a UsdPreviewSurface and a MaterialX network then uses the MaterialX one |
+| `HDRETINA_MATERIALX_BUILDER` | Command that makes the shaders of a scene's networks; it is given a folder. `python materialx/build_set.py` is one |
+| `HDRETINA_MATERIALX_CACHE` | Where those folders are kept, one per distinct set of networks. Defaults to a folder in the temporary directory |
+| `HDRETINA_MATERIALX_DUMP` | A folder to write each material's MaterialX document to |
+
+The first render of a new set of networks compiles the engine's tracer with their code, which takes from
+tens of seconds to minutes; after that the set is read from the cache. `materialx/stage/mtlx.usda` is a
+stage to try it on, and `materialx/README.md` says how the generated code is checked and what is missing.
+
 ## Limitations
 
 - A scene edit rebuilds the engine scene. Camera-only edits reuse it.
@@ -143,7 +158,7 @@ Usdviewq.Launcher().Run()' --renderer Retina --camera /World/Camera hydra/test/a
 - Only one dome texture is used. Light focus, IES profiles, shaping cones on rect, disk or cylinder
   lights, zero-radius point lights and separate `diffuse` and `specular` multipliers are unsupported.
 - Constant normal inputs, textures on clearcoat, occlusion or specularColor, the specular workflow,
-  UsdTransform2d, non-repeating wrap modes and MaterialX are unsupported. A textured index of
+  UsdTransform2d and non-repeating wrap modes are unsupported. A textured index of
   refraction is approximated by adjusting metallic and base colour.
 - The delegate requires square pixels. Orthographic cameras fall back to perspective. Depth of
   field and motion blur are unsupported.

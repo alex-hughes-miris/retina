@@ -53,6 +53,7 @@ public:
     void DestroyBprim(HdBprim *bPrim) override;
     void CommitResources(HdChangeTracker *tracker) override;
     TfToken GetMaterialBindingPurpose() const override { return HdTokens->full; }
+    TfTokenVector GetMaterialRenderContexts() const override;
     HdAovDescriptor GetDefaultAovDescriptor(TfToken const &name) const override;
 
 private:

@@ -146,7 +146,7 @@ def read(glsl_type, at):
 
 def main():
     out = sys.argv[1]; os.makedirs(out, exist_ok=True)
-    search = mx.FileSearchPath(ROOT)
+    search = mx.FileSearchPath(ROOT) if os.path.isdir(ROOT) else mx.getDefaultDataSearchPath()   # else the libraries that come with the Python module
     stdlib = mx.createDocument(); mx.loadLibraries(mx.getDefaultDataLibraryFolders(), search, stdlib)
     gen = gg.VkShaderGenerator.create(); ctx = gs.GenContext(gen); ctx.registerSourceCodeSearchPath(search)
     cms = gs.DefaultColorManagementSystem.create(gen.getTarget()); cms.loadLibrary(stdlib); gen.setColorManagementSystem(cms)

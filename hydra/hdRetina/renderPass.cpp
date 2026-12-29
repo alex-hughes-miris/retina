@@ -2,6 +2,7 @@
 
 #include "light.h"
 #include "material.h"
+#include "materialx.h"
 #include "mesh.h"
 #include "renderBuffer.h"
 #include "renderDelegate.h"
@@ -824,8 +825,28 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         shelf.made.emplace(key, ImageShelf::Picture{*id, gain, alpha});
         return true;
     };
+    // MaterialX networks become programs inside the engine's shaders, so those are made before anything else.
+    std::map<SdfPath, HdRetinaMtlxDocument> documents;
+    for (auto const &entry : _param->materials) {
+        if (!entry.second->surface.materialx.empty()) {
+            documents[entry.first] = {entry.second->surface.materialx, entry.second->surface.materialxNode};
+        }
+    }
+    const HdRetinaMtlxSet mtlx = HdRetinaBuildMtlxSet(documents);
+    if (!documents.empty()) {
+        lap("MaterialX shaders");
+    }
     // Reading and shrinking the files is most of the wait on a textured stage: do them all at once.
     {
+        for (auto const &entry : mtlx.programs) {
+            for (std::string const &file : entry.second.images) {
+                if (!file.empty()) {
+                    HdRetinaTexture asStored;
+                    asStored.file = file;
+                    shelf.files[file].Request(asStored, true);
+                }
+            }
+        }
         for (auto const &entry : _param->materials) {
             HdRetinaSurface const &s = entry.second->surface;
             for (HdRetinaTexture const *t : {&s.diffuseTexture, &s.emissiveTexture, &s.roughnessTexture, &s.metallicTexture,
@@ -1025,9 +1046,46 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         }
         float m[RETINA_MATERIAL_FLOATS];
         SurfaceToFloats(used, images, m);
+        auto program = mtlx.programs.find(entry.first);
+        if (program != mtlx.programs.end()) {
+            m[RETINA_MATERIAL_PROGRAM] = float(program->second.program);
+        }
         uint32_t id = 0;
         if (!_Check(retina_add_material(_engine, m, RETINA_MATERIAL_FLOATS, &id), "retina_add_material")) {
             return false;
+        }
+        if (program != mtlx.programs.end()) {
+            // The program reads its images as they are stored and does its own colour transform. One that cannot be
+            // read stays 0, and the program draws that node's default.
+            std::vector<uint32_t> pictures;
+            for (std::string const &path : program->second.images) {
+                uint32_t picture = 0;
+                auto file = path.empty() ? shelf.files.end() : shelf.files.find(path);
+                const std::string key = "program|" + path;
+                auto known = shelf.made.find(key);
+                if (known != shelf.made.end()) {
+                    picture = known->second.id;
+                } else if (file != shelf.files.end() && !file->second.image.Empty()) {
+                    Loaded const &image = file->second.image;
+                    std::vector<uint8_t> raw;
+                    if (!image.fp.empty()) {
+                        raw.resize(size_t(image.width) * image.height * 4, 255);
+                        for (size_t i = 0; i < raw.size() / 4; ++i) {
+                            for (int c = 0; c < 4; ++c) {
+                                raw[i * 4 + c] = ToByte(image.Sample(i, c));
+                            }
+                        }
+                    }
+                    if (!give(key, image.width, image.height, raw.empty() ? image.rgba : raw, &picture)) {
+                        return false;
+                    }
+                }
+                pictures.push_back(picture);
+            }
+            if (!_Check(retina_set_material_inputs(_engine, id, program->second.values.data(), program->second.values.size(),
+                                                   pictures.data(), pictures.size()), "retina_set_material_inputs")) {
+                return false;
+            }
         }
         materials[entry.first] = id;
     }
@@ -1351,7 +1409,19 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         !_Check(retina_set_exact(_engine, _delegate->GetRenderSetting<bool>(HdRetinaRenderSettingsTokens->exact, false) ? 1 : 0), "retina_set_exact")) {
         return false;
     }
-    const std::string shaders = ShaderFolder();
+    const std::string shaders = mtlx.shaders.empty() ? ShaderFolder() : mtlx.shaders;
+    {
+        // Each set of shaders keeps its own compiled pipelines, unless the user chose where those go.
+        static std::string ours;
+        const bool free = !ArchHasEnv("RETINA_CACHE_TUBERIAS") || (!ours.empty() && ArchGetEnv("RETINA_CACHE_TUBERIAS") == ours);
+        if (free && !mtlx.pipelines.empty()) {
+            ours = mtlx.pipelines;
+            ArchSetEnv("RETINA_CACHE_TUBERIAS", ours, true);
+        } else if (free && !ours.empty()) {
+            ours.clear();
+            ArchRemoveEnv("RETINA_CACHE_TUBERIAS");
+        }
+    }
     lap("lights and sky");
     if (!_Check(retina_open(_engine, reinterpret_cast<const uint8_t *>(shaders.data()), shaders.size()), "retina_open")) {
         return false;

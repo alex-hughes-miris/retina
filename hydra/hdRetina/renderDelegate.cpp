@@ -7,6 +7,7 @@
 #include "renderPass.h"
 #include "scene.h"
 
+#include "pxr/base/tf/getenv.h"
 #include "pxr/imaging/hd/camera.h"
 #include "pxr/imaging/hd/extComputation.h"
 #include "pxr/imaging/hd/instancer.h"
@@ -220,6 +221,17 @@ void HdRetinaRenderDelegate::DestroyBprim(HdBprim *bPrim)
 
 void HdRetinaRenderDelegate::CommitResources(HdChangeTracker *)
 {
+}
+
+TfTokenVector HdRetinaRenderDelegate::GetMaterialRenderContexts() const
+{
+#ifdef HDRETINA_MATERIALX
+    // Asked for: a stage that carries both networks would otherwise change look, and each new network costs a shader build.
+    if (TfGetenvBool("HDRETINA_MATERIALX", false)) {
+        return {TfToken("mtlx")};
+    }
+#endif
+    return {};
 }
 
 HdAovDescriptor HdRetinaRenderDelegate::GetDefaultAovDescriptor(TfToken const &name) const

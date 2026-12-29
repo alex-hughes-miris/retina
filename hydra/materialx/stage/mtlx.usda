@@ -1,0 +1,107 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    # Three squares, three ways a MaterialX surface reaches the delegate (set HDRETINA_MATERIALX=1):
+    # A, a network written in USD, with an image read through the st primvar (red must come out top-left);
+    # B, a material from a .mtlx file; C, a material with both a UsdPreviewSurface network (green) and a
+    # MaterialX one (red), which shows which of the two is in use.
+    def Mesh "A" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3.2, 0, 0), (-1.2, 0, 0), (-1.2, 2, 0), (-3.2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "faceVarying")
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Authored>
+    }
+    def Mesh "B" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, 0, 0), (1, 0, 0), (1, 2, 0), (-1, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "faceVarying")
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/FromFile/Materials/Paint>
+    }
+    def Mesh "C" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(1.2, 0, 0), (3.2, 0, 0), (3.2, 2, 0), (1.2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "faceVarying")
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Both>
+    }
+    def Scope "Looks"
+    {
+        def "FromFile" (references = @./paint.mtlx@</MaterialX>)
+        {
+        }
+        def Material "Authored"
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Authored/Surface.outputs:out>
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_standard_surface_surfaceshader"
+                color3f inputs:base_color.connect = </World/Looks/Authored/Image.outputs:out>
+                float inputs:specular_roughness = 0.4
+                token outputs:out
+            }
+            def Shader "Image"
+            {
+                uniform token info:id = "ND_image_color3"
+                asset inputs:file = @../../test/assets/checker.png@ (colorSpace = "srgb_texture")
+                float2 inputs:texcoord.connect = </World/Looks/Authored/St.outputs:out>
+                color3f outputs:out
+            }
+            def Shader "St"
+            {
+                uniform token info:id = "ND_geompropvalue_vector2"
+                string inputs:geomprop = "st"
+                float2 outputs:out
+            }
+        }
+        def Material "Both"
+        {
+            token outputs:surface.connect = </World/Looks/Both/Preview.outputs:surface>
+            token outputs:mtlx:surface.connect = </World/Looks/Both/Mx.outputs:out>
+            def Shader "Preview"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.1, 0.6, 0.1)
+                token outputs:surface
+            }
+            def Shader "Mx"
+            {
+                uniform token info:id = "ND_UsdPreviewSurface_surfaceshader"
+                color3f inputs:diffuseColor = (0.7, 0.1, 0.1)
+                float inputs:roughness = 0.3
+                token outputs:out
+            }
+        }
+    }
+    def DistantLight "Sun"
+    {
+        float inputs:angle = 1
+        float inputs:intensity = 12500
+        float3 xformOp:rotateXYZ = (-30, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def DomeLight "Sky"
+    {
+        color3f inputs:color = (0.6, 0.75, 1)
+        float inputs:intensity = 0.6
+    }
+    def Camera "Cam"
+    {
+        float focalLength = 24
+        double3 xformOp:translate = (0, 1, 6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
