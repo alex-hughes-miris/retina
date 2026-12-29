@@ -18,6 +18,18 @@ pub struct Shaders {
     fotones: Vec<u8> = []
     /// Solo hace falta para Render.primero.
     primero: Vec<u8> = []
+    /// Programas de superficie de MaterialX, uno por shader invocable (`mtlx_0.spv`, `mtlx_1.spv`...). Solo los usan los caminos de rayos.
+    programas: Vec<Vec<u8>> = []
+}
+
+priv fn lee_programas(carpeta: str) -> Vec<Vec<u8>> needs { std.sys.Fs } {
+    let v: Vec<Vec<u8>> = []
+    let sigue = true
+    while sigue {
+        let b: Vec<u8> = std.sys.Fs.read("$carpeta/mtlx_${v.len()}.spv") ?? []
+        if b.len() == 0 { sigue = false } else { v.push(move b) }
+    }
+    v
 }
 
 pub fn Shaders.lee(carpeta: str) -> Shaders needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -45,6 +57,7 @@ pub fn Shaders.lee_para(carpeta: str, luces: bool) -> Shaders needs { std.sys.Fs
         cache: std.sys.Fs.read("$carpeta/cache.spv") ?? []
         primero: std.sys.Fs.read("$carpeta/primero.spv") ?? []
         fotones: std.sys.Fs.read("$carpeta/fotones${s}.spv") ?? []
+        programas: lee_programas(carpeta)
     }
 }
 
@@ -85,7 +98,8 @@ priv fn programas_para(spv: Shaders, camino: motor.gpu.Camino, archivar: bool) -
         fail motor.gpu.Error { donde: "$archivo no corresponde al camino ${camino.nombre()}. Recompila con ./shaders.ps1", codigo: 0 }
     }
     Shaders { luces_blender: spv.luces_blender, trazador: move codigo, movimiento: spv.movimiento.clone()
-        piel: if archivar { spv.piel.clone() } else { [] }, revelado: [], estabiliza: spv.estabiliza.clone(), primero: spv.primero.clone() }
+        piel: if archivar { spv.piel.clone() } else { [] }, revelado: [], estabiliza: spv.estabiliza.clone(), primero: spv.primero.clone()
+        programas: spv.programas.clone() }
 }
 
 // En CPU se reúnen los 64 bits. Al crear cada tubería pasan a las dos
@@ -273,7 +287,7 @@ priv fn trazador_de(mut g: motor.gpu.Gpu, spv: Shaders, opciones: u64, lamparas:
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let baja = opciones_1(opciones)
     let alta = opciones_2(opciones)
-    if g.camino != .Calculo { return g.tuberia_rayos(spv.trazador, baja, g.barridas, lamparas, alta)? }
+    if g.camino != .Calculo { return g.tuberia_rayos(spv.trazador, spv.programas, baja, g.barridas, lamparas, alta)? }
     g.tuberia_con_curvas(spv.trazador, baja, g.barridas, lamparas, alta)?
 }
 

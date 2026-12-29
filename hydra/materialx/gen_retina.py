@@ -201,12 +201,29 @@ def main():
     joined = re.sub(r'\b(texture|textureLod|textureSize)\s*\(', r'mx_retina_\1(', joined)
     joined = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', joined)
     text += [joined, '']
-    text += [re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', b) for b in bodies] + ['']
+    # In the ray-tracing pipeline each surface program is its own callable shader (slot = its place among the surface
+    # programs): the tracer is compiled once more per slot with MTLX_LLAMADA=<slot>, and the ray generator holds none of them.
+    slots = [k for k, kind in enumerate(kinds) if kind == 'surface']
+    text += ['struct MxLlamada { MxVd vd; vec3 vista; vec3 L; int luces; uint mat; vec3 color; };',
+             '#if defined(RAYOS) && defined(MTLX_LLAMADA)', 'layout(location = 0) callableDataInEXT MxLlamada mx_ll;',
+             '#elif defined(RAYOS)', 'layout(location = 0) callableDataEXT MxLlamada mx_ll;', '#endif', '']
+    for k, body in enumerate(bodies):
+        body = re.sub(r'\b(dFdx|dFdy|fwidth)\s*\(', r'mx_retina_\1(', body)
+        if kinds[k] == 'surface': body = f'#if !defined(RAYOS) || (defined(MTLX_LLAMADA) && MTLX_LLAMADA == {slots.index(k)})\n{body}\n#endif'
+        text.append(body)
+    text.append('')
+    text += ['#if defined(RAYOS) && defined(MTLX_LLAMADA)', '// The whole of a callable shader: run its program on what the ray generator sent.', 'void mtlx_llamada() {',
+             '  Golpe g; g.mat = mx_ll.mat; vd = mx_ll.vd; u_viewPosition = mx_ll.vista; g_mtlx_L = mx_ll.L; u_numActiveLightSources = mx_ll.luces;']
+    for s, k in enumerate(slots): text += [f'#if MTLX_LLAMADA == {s}', f'  mx_ll.color = mtlx_p{k}(g).rgb;', '#endif']
+    text += ['}', 'vec3 mtlx_surface(uint k) { return vec3(0.); }', '#elif defined(RAYOS)', 'vec3 mtlx_surface(uint k) {', '  uint slot;', '  switch (k) {']
+    for s, k in enumerate(slots): text.append(f'    case {k}u: slot = {s}u; break;')
+    text += ['    default: return vec3(0.);', '  }',
+             '  mx_ll.vd = vd; mx_ll.vista = u_viewPosition; mx_ll.L = g_mtlx_L; mx_ll.luces = u_numActiveLightSources; mx_ll.mat = g_mtlx_g.mat;',
+             '  executeCallableEXT(slot, 0);', '  return mx_ll.color;', '}', '#else']
     text.append('vec3 mtlx_surface(uint k) {')
     text.append('  switch (k) {')
-    for k, kind in enumerate(kinds):
-        if kind == 'surface': text.append(f'    case {k}u: return mtlx_p{k}(g_mtlx_g).rgb;')
-    text += ['  }', '  return vec3(0.);', '}']
+    for k in slots: text.append(f'    case {k}u: return mtlx_p{k}(g_mtlx_g).rgb;')
+    text += ['  }', '  return vec3(0.);', '}', '#endif']
     text.append('// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.')
     text.append('void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {')
     text.append('  vd = MxVd(' + ', '.join(GEOMETRY.values()) + ');')
@@ -223,6 +240,7 @@ def main():
              '  return max(mtlx_surface(g_mtlx_prog - 1u) - g_mtlx_emision, vec3(0.));', '}', '']
     text += [f'#undef {m}' for m in dict.fromkeys(macros)]
     open(os.path.join(out, 'mtlx_gen.glsl'), 'w', newline='\n').write('\n'.join(text) + '\n')
+    for s, k in enumerate(slots): programs[k]['slot'] = s
     json.dump(programs, open(os.path.join(out, 'programs.json'), 'w'), indent=1)
     bad = [p for p in programs if 'skipped' in p]
     print(f'{len(bad)} not generated')
