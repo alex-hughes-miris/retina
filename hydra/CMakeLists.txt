@@ -61,7 +61,7 @@ if(TARGET hdMtlx)
     target_link_libraries(hdRetina PRIVATE hdMtlx MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenGlsl)
     # The tracers are compiled again around the generated code, from their sources.
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/" DESTINATION plugin/usd/hdRetina/resources/glsl FILES_MATCHING PATTERN "*.glsl" PATTERN "*.comp")
-    # The generator on its own, to check it against materialx/gen_retina.py.
+    # The generator on its own, for the checks in materialx/ and for hosts of the C API.
     add_executable(gen_retina materialx/gen_retina.cpp hdRetina/mtlxGenerator.cpp)
     target_compile_options(gen_retina PRIVATE ${HDRETINA_WARNINGS})
     target_link_libraries(gen_retina PRIVATE MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenGlsl)

@@ -4,8 +4,8 @@
 // MaterialX graphs as one GLSL file that Retina's tracer includes when it is compiled with -DMTLX.
 // The node code is MaterialX's own (its Vulkan GLSL generator); this rehosts it: uniforms read the material's
 // numbers, geometry inputs read Retina's hit record, image samplers read Retina's images.
-// It uses MaterialX and the standard library only, so that the command-line tool beside materialx/gen_retina.py
-// can be built from it and checked against that script, output for output.
+// It uses MaterialX and the standard library only, so that the command-line tool materialx/gen_retina.cpp
+// can be built from it without OpenUSD.
 
 #include <MaterialXCore/Document.h>
 #include <MaterialXFormat/File.h>
@@ -71,6 +71,8 @@ struct Program {
     std::string node;
     /// The program whose code it runs, when its own would be the same; 0 otherwise.
     unsigned sameAs = 0;
+    /// It reads words of its material, so the material must have been given them (retina_set_material_inputs).
+    bool reads = false;
     std::vector<Image> images;
     std::vector<std::string> needs;
     std::vector<Input> inputs;
@@ -88,7 +90,7 @@ struct Result {
 
 Result Generate(std::vector<Spec> const &specs, Options const &options);
 
-/// programs.json, as gen_retina.py writes it.
+/// programs.json: what each program is, and the inputs and images a host gives it.
 std::string ProgramsJson(std::vector<Program> const &programs);
 
 /// Writes mtlx_gen.glsl, programs.json and inputs_<program>.f32 into the folder. False if a file could not be written.

@@ -390,8 +390,14 @@ pub struct Escena {
 /// imágenes (dos palabras cada una) y los números de cada material con programa. Cero si ninguno lleva entradas.
 pub fn Escena.tam_datos_programa(e: Escena) -> u64 {
     let n: u64 = 0
-    for m in e.materiales { if m.programa > 0 { n += m.n_mapas_programa.to_u64() * 8 + m.n_datos.to_u64() * 4 } }
+    for m in e.materiales { if m.programa > 0 { n += m.palabras_programa().to_u64() * 4 } }
     if n == 0 { 0 } else { n + e.materiales.len() * 4 }
+}
+
+/// Palabras que ocupan en esa tabla las entradas de un material, hasta un múltiplo de cuatro: el programa las lee de cuatro
+/// en cuatro, que a la GPU le cuesta mucho menos que de una en una, y así la última lectura no sale de las suyas.
+pub fn Material.palabras_programa(m: Material) -> u32 {
+    (m.n_mapas_programa * 2 + m.n_datos + 3) / 4 * 4
 }
 
 pub struct Nombre { pub nombre: str, pub que: u64 }

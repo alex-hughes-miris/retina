@@ -1,7 +1,9 @@
 // gen_retina <output folder> <file.mtlx::element>... | @<file of those>
-// The same as gen_retina.py, from the generator the delegate uses: mtlx_gen.glsl, programs.json and inputs_<n>.f32.
+// Writes mtlx_gen.glsl, programs.json and inputs_<n>.f32 with the generator the delegate uses.
 // MATERIALX_ROOT names the folder that holds MaterialX's libraries/ (default: the one MaterialX finds for itself);
-// MX_BAKE, MX_KEEP, MX_UV and MX_DISTANCE_UNIT are as the script reads them.
+// MX_BAKE (any value) writes the documents' values into the code, MX_KEEP lists blocks of a surface to keep
+// (environment, transmission), MX_UV names the geometric properties that are texture coordinates,
+// MX_DISTANCE_UNIT is the scene's unit and MX_LOBES=1 cuts each surface at its light loop.
 #include "../hdRetina/mtlxGenerator.h"
 
 #include <MaterialXFormat/Util.h>

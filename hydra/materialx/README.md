@@ -2,7 +2,8 @@
 
 MaterialX graphs run inside Retina's tracer as MaterialX's own generated GLSL, rehosted:
 
-1. `gen_retina.py` runs MaterialX's Vulkan GLSL generator on each material and writes `mtlx_gen.glsl`:
+1. `gen_retina` (`gen_retina.cpp`, built with the delegate from `hdRetina/mtlxGenerator.cpp`) runs MaterialX's
+   Vulkan GLSL generator on each material and writes `mtlx_gen.glsl`:
    uniforms read the material's own numbers, geometry inputs read the hit record, image samplers read
    Retina's images. `programs.json` lists each program's inputs and images, and `inputs_<program>.f32` holds
    the numbers the document gives them. (`MX_BAKE=1` writes them into the code as constants instead: about
@@ -15,7 +16,7 @@ MaterialX graphs run inside Retina's tracer as MaterialX's own generated GLSL, r
 Checking is against MaterialX itself: `ref_quad.py` draws the same quad as `mx_host.c` with MaterialX's
 GLSL renderer, `cmp_slice.py` compares the two numerically. `expect_image.py` is an independent
 calculation for the image node. Needs MaterialX 1.39.3 (the version OpenUSD 26.03 pins): `pip install
-MaterialX==1.39.3` and its source tree in `MATERIALX_ROOT`.
+MaterialX==1.39.3` for the reference renderer, and its source tree in `MATERIALX_ROOT`.
 
 State, against MaterialX's own test suite (resources/Materials/TestSuite):
 
@@ -31,9 +32,6 @@ State, against MaterialX's own test suite (resources/Materials/TestSuite):
 - Values with a distance or angle unit are converted to the scene's (`MX_DISTANCE_UNIT`, metres by default).
   A named geometric property that is a pair of numbers reads the texture coordinates when its name is one of
   `MX_UV`; any other gives the default of its node, as the specification says for a property the geometry lacks.
-- `gen_retina.cpp` is the same generator in C++ (`hdRetina/mtlxGenerator.cpp`), built with the delegate. On the
-  673 outputs of the suite it writes the same GLSL, programs and inputs as the script, byte for byte, apart from
-  the order of unit conversions, which MaterialX itself changes from run to run.
 - Surfaces: the generated shader's response replaces Retina's own at every place the tracer asks for one, and
   Retina's layers only choose the next direction. Lit by one distant light and nothing else (`MX_LIT` in
   `mx_host.c`, `REF_LIGHT` in `ref_quad.py`), 70 of the 95 surface outputs match MaterialX's renderer for two

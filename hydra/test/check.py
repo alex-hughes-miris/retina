@@ -287,6 +287,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("render_usd", type=Path)
     parser.add_argument("--tracer", choices=["auto", "compute", "rays", "ser"], default="auto")
+    parser.add_argument("--materialx", action="store_true",
+                        help="also render materialx/stage/mtlx.usda: needs hdRetina built with MaterialX, and glslang on PATH")
     args = parser.parse_args()
     binary = args.render_usd.resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HDRETINA_TEST_")}
@@ -315,7 +317,13 @@ def main():
             subprocess.run([binary, name + ".usda", name + ".ppm", *camera], cwd=folder, env=opts, check=True)
             if name in panels:
                 check_panel(folder / (name + ".pfm"))
-    print(f"All {len(names)} stages passed.")
+        if args.materialx:
+            # The delegate generates and compiles the shaders of the stage's networks, in a cache of its own.
+            print(f"Testing mtlx with {args.tracer}", flush=True)
+            stage = Path(__file__).parent.parent / "materialx" / "stage"
+            opts = dict(env, HDRETINA_MATERIALX="1", HDRETINA_MATERIALX_CACHE=str(Path(tmp) / "materialx"))
+            subprocess.run([binary, "mtlx.usda", str(Path(tmp) / "mtlx.ppm"), "480", "270"], cwd=stage, env=opts, check=True)
+    print(f"All {len(names) + int(args.materialx)} stages passed.")
 
 
 if __name__ == "__main__":

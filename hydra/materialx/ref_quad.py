@@ -63,7 +63,7 @@ if light:
     handler = mr.LightHandler.create(); handler.setLightSources([lamp]); handler.registerLights(rig, [lamp], ctx)
     handler.setDirectLighting(True); handler.setIndirectLighting(False)
 import json
-if specs[0].endswith('.json'):   # programs.json of gen_retina.py: the reference of each generated program, named by its number
+if specs[0].endswith('.json'):   # programs.json of gen_retina: the reference of each generated program, named by its number
     todo = [(r['program'], r['file'], r['element']) for r in json.load(open(specs[0])) if 'skipped' not in r]
 else:
     todo = [(k + 1,) + tuple(s.split('::')) for k, s in enumerate(specs)]

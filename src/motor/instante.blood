@@ -379,7 +379,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
         for m in e.materiales {
             if m.programa > 0 && (m.n_mapas_programa > 0 || m.n_datos > 0) {
                 zm.u32(sitio)
-                sitio += m.n_mapas_programa * 2 + m.n_datos
+                sitio += m.palabras_programa()
             } else {
                 zm.u32(0)
             }
@@ -392,6 +392,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
                 zm.u32((dir >> 32).to_u32())
             }
             for j in 0..m.n_datos.to_u64() { zm.f32(e.datos_programa[m.datos.to_u64() + j]) }
+            for _ in (m.n_mapas_programa * 2 + m.n_datos)..m.palabras_programa() { zm.u32(0) }
         }
     }
 
