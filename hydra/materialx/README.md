@@ -68,14 +68,18 @@ What a surface costs to render, on a scene of five surfaces that each have a nat
 
 A surface node as MaterialX writes it runs its whole graph for every light. The generator cuts it in two: once
 per hit it works out the inputs, the emission, which BSDFs count, and the few values they read, with directions
-already in a frame made on the surface's own normal (which becomes the engine's shading normal); for each light it
-runs only those BSDFs. Generalized Schlick, dielectric, conductor and Oren-Nayar, which standard surfaces are made
-of, have a form here that shares the microfacet term and the albedo of the roughness between lobes; every other
-BSDF is MaterialX's own function. The formulas are MaterialX's: on the 95 lit surfaces of the suite, the example
-materials from seven directions, and surfaces with tilted and mapped normals, anisotropy, a thin film, sheen and
-subsurface, the two forms give the same picture (mean difference under 0.00002). On this GPU the time follows how
-many separate reads a hit makes and how much it keeps until its lights are evaluated, far more than the
-arithmetic: a material's inputs are read four words at a time for that reason.
+already in the frame of the hit; for each light it runs only those BSDFs. When every BSDF of the surface has the
+same normal (UsdPreviewSurface) the frame is made on that normal, which becomes the engine's shading normal. A
+surface with several (a coat with its own normal, as in standard_surface and OpenPBR) keeps the engine's frame,
+because a light can be under one normal and over another. Generalized Schlick, dielectric, conductor and
+Oren-Nayar, which the surface models are made of, have a form here that shares the microfacet term and the albedo
+of the roughness between lobes; every other BSDF is MaterialX's own function. The formulas are MaterialX's. The two
+forms were compared picture by picture on the 95 lit surfaces of the suite under two lights, and from seven pairs
+of view and light on the example materials, OpenPBR, glTF PBR and Disney surfaces, and surfaces with tilted,
+mapped and away-facing normals, anisotropy, a thin film, sheen and subsurface: of 335 pictures none differs by more than 0.00001 on average. On this GPU the time
+follows how many separate reads a hit makes and how much it keeps until its lights are evaluated, far more than the
+arithmetic: a material's inputs are read four words at a time for that reason. The table is for
+UsdPreviewSurface; a surface that keeps the engine's frame has not been timed.
 
 Image address modes (constant, clamp, periodic, mirror) are applied in the lookup, world-space nodes get the
 instance's transform, and the view direction a pattern asks for is that of the ray that arrived. A two-number
@@ -97,6 +101,10 @@ only a number changed.
 A graph with two or more unit conversions can come out of MaterialX with them in a different order from one run
 to the next. The pictures are the same, but the code is not, so such a scene may compile again after a change of
 value.
+
+Known difference: a surface whose normal comes from an image (`brick_normal.jpg` through `normalmap`) is 0.003 to
+0.012 off the reference on a diffuse surface, and far more under a sharp anisotropic highlight. The same normal
+given as a constant matches, so it is the image lookup: MaterialX's renderer filters images differently.
 
 Not yet: refraction and subsurface (MaterialX's GLSL only approximates them; they have to go to Retina's
 own glass and subsurface), emission as a light source, opacity, vertex colours, second UV set, screen-space

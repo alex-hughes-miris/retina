@@ -28,3 +28,11 @@ The [specular correction](https://github.com/blender/blender/blob/v5.3.1/intern/
 The color that light picks up when it bounces several times inside a rough metal follows `microfacet_ggx_preserve_energy`, from [bsdf_microfacet.h](https://github.com/blender/blender/blob/v5.3.1/intern/cycles/kernel/closure/bsdf_microfacet.h), which is also adapted from Open Shading Language. Retina writes the formula in `capas` in [reflejo.glsl](shaders/reflejo.glsl).
 
 The [BSD 3-Clause License](LICENSES/BSD-3-Clause.txt) applies to these upstream portions.
+
+## MaterialX 1.39.3
+
+Copyright Contributors to the MaterialX Project.
+
+The MaterialX render delegate, hdRetina, generates shader code with the MaterialX libraries of the OpenUSD it is built against. For four BSDFs it writes its own form of MaterialX's GLSL, so that lobes of one surface share the microfacet term and the albedo of their roughness: `LEAN_LOBES` in [mtlxGenerator.cpp](hydra/hdRetina/mtlxGenerator.cpp) follows the reflection case of [mx_generalized_schlick_bsdf](https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.3/libraries/pbrlib/genglsl/mx_generalized_schlick_bsdf.glsl), [mx_dielectric_bsdf](https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.3/libraries/pbrlib/genglsl/mx_dielectric_bsdf.glsl), [mx_conductor_bsdf](https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.3/libraries/pbrlib/genglsl/mx_conductor_bsdf.glsl) and [mx_oren_nayar_diffuse_bsdf](https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.3/libraries/pbrlib/genglsl/mx_oren_nayar_diffuse_bsdf.glsl).
+
+The [Apache License 2.0](LICENSES/Apache-2.0.txt) applies to these upstream portions.

@@ -837,14 +837,15 @@ void mxr_oren_nayar(float nv, float nl, float lv, float weight, vec3 color, floa
 /// BSDF in it, then the emission. A path tracer asks for one light at a time, at several places for each hit, and most of
 /// that work is the same each time. This cuts the function `name`, found in `code`, in two:
 ///   <name>_prepara(...)   once per hit: the inputs, the emission and the opacity, which BSDFs count (one behind a mix of
-///                         zero, or with no weight, does not), the frame of the hit (g_mtlx_B), made on the normal most
-///                         of the BSDFs have, and the few values the BSDFs read, with every direction in that frame;
+///                         zero, or with no weight, does not), the frame of the hit (g_mtlx_B), made on the normal of
+///                         the BSDFs when they all have the same one (`ownFrame`), and the few values the BSDFs read,
+///                         with every direction in that frame;
 ///   <name>_responde(o, i) for one light, in that frame: the BSDFs that count, combined as the graph says. The four kinds
 ///                         standard surfaces are made of have a version here (LEAN_LOBES); the rest are MaterialX's own.
 /// The result is the same number as before. False, with `code` as it was, for a function that is not laid out that way.
 /// `called` says that some program calls the function itself, so it has to stay. A comment ahead of the two says which kinds of BSDF the function has, for the checks.
 bool SplitAtLights(std::string &code, std::string const &name, std::map<std::string, std::vector<std::string>> const &signatures, bool called,
-                   std::string &split)
+                   std::string &split, bool &ownFrame)
 {
     const size_t at = code.find("\nvoid " + name + "(");
     if (at == std::string::npos) {
@@ -948,11 +949,12 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         kept[key] = global;
         return global;
     };
-    // The normal most of the BSDFs have: the frame of the hit is made on it, so in that frame it is a constant.
+    // When every BSDF has the same normal, the frame of the hit is made on it, so in that frame it is a constant. With
+    // several (a coat over a bumped base) the frame stays the engine's: a light can be under one normal and over another,
+    // and the engine only asks about lights over the normal of its frame.
     std::string mainNormal;
     {
         std::map<std::string, int> uses;
-        int most = 0;
         for (size_t i = closure + 1; i < sum; ++i) {
             const std::string line = Strip(lines[i]);
             const size_t paren = line.find('(');
@@ -963,19 +965,19 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             }
             for (size_t j = 1; j + 1 < arguments.size(); ++j) {
                 const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
-                if (parameter.size() >= 2 && parameter.back() == "N" && !IsLiteral(arguments[j]) && ++uses[arguments[j]] > most) {
-                    most = uses[arguments[j]];
-                    mainNormal = arguments[j];
+                if (parameter.size() >= 2 && parameter.back() == "N") {
+                    ++uses[arguments[j]];
                 }
             }
         }
-        if (mainNormal.empty()) {
-            return false;
+        if (uses.size() == 1 && !IsLiteral(uses.begin()->first)) {
+            mainNormal = uses.begin()->first;
         }
     }
+    ownFrame = !mainNormal.empty();
     const std::string up = "vec3(0.0, 0.0, 1.0)";
     auto direction = [&](std::string const &expression) {
-        return expression == mainNormal ? up : capture("vec3", "(" + expression + ") * g_mtlx_B");
+        return ownFrame && expression == mainNormal ? up : capture("vec3", "(" + expression + ") * g_mtlx_B");
     };
     std::vector<std::string> respond, reach;      // reach: in the order of the graph; it is written out backwards
     std::vector<std::string> declared, active;    // active: for each leaf, when it counts
@@ -1172,7 +1174,11 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
     text.push_back("void " + name + "_prepara(" + parameters + ")");
     text.push_back("{");
     text.insert(text.end(), lines.begin(), lines.begin() + std::min(loop, lines.size()));
-    text.push_back("    g_mtlx_B = mx_retina_frame(mx_forward_facing_normal(normalize(" + mainNormal + "), V));");
+    // A normal of no length (an input left at zero) leaves the engine's frame as it is.
+    if (ownFrame) {
+        text.push_back("    if (dot(" + mainNormal + ", " + mainNormal + ") > 0.0) g_mtlx_B = mx_retina_frame(mx_forward_facing_normal(normalize(" +
+                       mainNormal + "), V));");
+    }
     text.insert(text.end(), keep.begin(), keep.end());
     text.push_back("    " + g + "op = " + opacity + ";");
     for (std::string const &name : declared) {
@@ -1648,6 +1654,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         std::string function;
         size_t program;
         bool lights = false;       // its function was cut in two at the light loop
+        bool frame = false;        // and it makes the frame of the hit on its own normal
     };
     std::vector<Kind> types;
     std::map<size_t, size_t> typeOf, same;
@@ -1725,16 +1732,21 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
             if (!kind.node) {
                 continue;
             }
+            // How often the function's own name is written: once where it is defined, and once more for each call.
             const std::string call = kind.function + "(";
-            bool called = false;
+            auto uses = [&](std::string const &text) {
+                size_t n = 0;
+                for (size_t i = text.find(call); i != std::string::npos; i = text.find(call, i + 1)) {
+                    n += i == 0 || !IsWord(text[i - 1]);
+                }
+                return n;
+            };
+            size_t n = uses(common);
             for (std::string const &body : bodies) {
-                called = called || body.find(call) != std::string::npos;
+                n += uses(body);
             }
-            size_t uses = 0;
-            for (size_t i = common.find(call); i != std::string::npos; i = common.find(call, i + 1)) {
-                ++uses;
-            }
-            kind.lights = SplitAtLights(common, kind.function, signatures, called || uses > 1, split);
+            kind.lights = SplitAtLights(common, kind.function, signatures, n > 1, split, kind.frame);
+            kind.frame = kind.frame && kind.lights;
         }
     }
     const bool lean = std::any_of(types.begin(), types.end(), [](Kind const &kind) { return kind.lights; });
@@ -1829,11 +1841,17 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
             text.push_back("    case " + n + "u: " + guard + "t = " + std::to_string(typeOf[k]) + "u; break;");
         }
     }
+    std::string framed;        // the kinds that made the frame on their own normal: the engine shades on it
+    for (size_t j = 0; j < types.size(); ++j) {
+        if (types[j].frame) {
+            framed += (framed.empty() ? "t == " : " || t == ") + std::to_string(j) + "u";
+        }
+    }
     text.insert(text.end(), {"    default: s.base = vec3(1., 0., 1.); return;",
                              "  }",
                              "  g_mtlx_g = g; g_mtlx_P = g.p; g_mtlx_B = base(s.n); u_viewPosition = g.p - d;",
                              "  g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
-                             "  s.n = g_mtlx_B[2];    // a surface cut at its lights makes the frame on its own normal",
+                             framed.empty() ? "" : "  if (" + framed + ") s.n = g_mtlx_B[2];",
                              "}",
                              "// Response times cosine for a view `o` and a light `i` in the frame of the shading normal (z).",
                              "vec3 mtlx_evalua(vec3 o, vec3 i) {",
