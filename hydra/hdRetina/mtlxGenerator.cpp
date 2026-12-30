@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -843,9 +844,10 @@ void mxr_oren_nayar(float nv, float nl, float lv, float weight, vec3 color, floa
 ///   <name>_responde(o, i) for one light, in that frame: the BSDFs that count, combined as the graph says. The four kinds
 ///                         standard surfaces are made of have a version here (LEAN_LOBES); the rest are MaterialX's own.
 /// The result is the same number as before. False, with `code` as it was, for a function that is not laid out that way.
-/// `called` says that some program calls the function itself, so it has to stay. A comment ahead of the two says which kinds of BSDF the function has, for the checks.
+/// `called` says that some program calls the function itself, so it has to stay. `zeros` names the parameters that are
+/// zero in every material there is: they become constants, and a BSDF they turn off is left out, with what it reads. A comment ahead of the two says which kinds of BSDF the function has, for the checks.
 bool SplitAtLights(std::string &code, std::string const &name, std::map<std::string, std::vector<std::string>> const &signatures, bool called,
-                   std::string &split, bool &ownFrame)
+                   std::set<std::string> const &zeros, std::string &split, bool &ownFrame)
 {
     const size_t at = code.find("\nvoid " + name + "(");
     if (at == std::string::npos) {
@@ -902,6 +904,13 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
     if (made.size() != 6 || made[0] != "CLOSURE_TYPE_REFLECTION" || made[1] != "L" || made[2] != "V" || made[5] != "occlusion") {
         return false;
     }
+    // Known to be zero, or false, whatever the hit.
+    auto zero = [&](std::string const &e) {
+        if (e.empty() || e == "true" || e.find('(') != std::string::npos) {
+            return false;
+        }
+        return zeros.count(e) != 0 || (IsLiteral(e) && (e == "false" || std::atof(e.c_str()) == 0.0));
+    };
     std::set<std::string> isotropic;        // roughness pairs made with no anisotropy
     {
         bool one = false;
@@ -913,7 +922,7 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
                 return false;
             } else if (i < loop && StartsWith(line, "mx_roughness_anisotropy(")) {
                 const std::vector<std::string> a = Arguments(inside(line));
-                if (a.size() == 3 && IsLiteral(a[1]) && std::atof(a[1].c_str()) == 0.0) {
+                if (a.size() == 3 && zero(a[1])) {
                     isotropic.insert(a[2]);
                 }
             }
@@ -949,27 +958,71 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         kept[key] = global;
         return global;
     };
-    // When every BSDF has the same normal, the frame of the hit is made on it, so in that frame it is a constant. With
-    // several (a coat over a bumped base) the frame stays the engine's: a light can be under one normal and over another,
-    // and the engine only asks about lights over the normal of its frame.
+    // What can reach the result whatever the hit: a mix whose amount is known to be zero, or one, has one side only, and a
+    // BSDF whose weight is known to be zero, or that only refracts, gives nothing.
+    std::set<std::string> live = {result};
     std::string mainNormal;
     {
-        std::map<std::string, int> uses;
+        struct Call {
+            std::string function, out;
+            std::vector<std::string> arguments, inputs;
+            std::map<std::string, std::string> named;
+        };
+        std::vector<Call> calls;
+        std::set<std::string> all;
         for (size_t i = closure + 1; i < sum; ++i) {
             const std::string line = Strip(lines[i]);
-            const size_t paren = line.find('(');
-            auto signature = signatures.find(line.substr(0, std::min(paren, line.size())));
-            const std::vector<std::string> arguments = Arguments(inside(line));
-            if (paren == std::string::npos || signature == signatures.end() || signature->second.size() != arguments.size()) {
+            if (StartsWith(line, "BSDF ") && line.find(" = BSDF(") != std::string::npos) {
+                all.insert(line.substr(5, line.find(" = ") - 5));
                 continue;
             }
-            for (size_t j = 1; j + 1 < arguments.size(); ++j) {
-                const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
-                if (parameter.size() >= 2 && parameter.back() == "N") {
-                    ++uses[arguments[j]];
+            const size_t paren = line.find('(');
+            Call call;
+            call.function = line.substr(0, std::min(paren, line.size()));
+            call.arguments = Arguments(inside(line));
+            auto signature = signatures.find(call.function);
+            if (paren == std::string::npos || signature == signatures.end() || signature->second.size() != call.arguments.size() ||
+                call.arguments.size() < 2) {
+                continue;
+            }
+            call.out = call.arguments.back();
+            for (size_t j = 1; j + 1 < call.arguments.size(); ++j) {
+                if (all.count(call.arguments[j])) {
+                    call.inputs.push_back(call.arguments[j]);
+                } else {
+                    const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
+                    call.named[parameter.empty() ? std::string() : parameter.back()] = call.arguments[j];
                 }
             }
+            calls.push_back(call);
         }
+        std::map<std::string, int> uses;
+        for (auto call = calls.rbegin(); call != calls.rend(); ++call) {
+            if (!live.count(call->out)) {
+                continue;
+            }
+            if (call->inputs.empty()) {
+                const bool refracts = (call->function == "mx_generalized_schlick_bsdf" || call->function == "mx_dielectric_bsdf") &&
+                                      call->named.count("scatter_mode") && call->named["scatter_mode"] == "1";
+                if (call->named.count("N") && !refracts && !(call->named.count("weight") && zero(call->named["weight"]))) {
+                    ++uses[call->named["N"]];
+                }
+            } else if (call->function == "mx_mix_bsdf" && call->arguments.size() == 5 && call->inputs.size() == 2) {     // (closure, fg, bg, mix, out)
+                const std::string &amount = call->arguments[3];
+                const bool one = IsLiteral(amount) && amount.find('(') == std::string::npos && std::atof(amount.c_str()) == 1.0;
+                if (!zero(amount)) {
+                    live.insert(call->arguments[1]);
+                }
+                if (!one) {
+                    live.insert(call->arguments[2]);
+                }
+            } else {
+                live.insert(call->inputs.begin(), call->inputs.end());
+            }
+        }
+        // When every BSDF that counts has the same normal, the frame of the hit is made on it, so in that frame it is a
+        // constant. With several (a coat over a bumped base) the frame stays the engine's: a light can be under one normal
+        // and over another, and the engine only asks about lights over the normal of its frame.
         if (uses.size() == 1 && !IsLiteral(uses.begin()->first)) {
             mainNormal = uses.begin()->first;
         }
@@ -1007,6 +1060,9 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             return false;
         }
         const std::string out = arguments.back();
+        if (!live.count(out)) {
+            continue;       // it keeps the value it was declared with, and nothing reads it
+        }
         std::vector<std::string> inputs;       // the BSDFs this one is made of
         std::map<std::string, std::string> named, types;       // the other arguments, by the name of their parameter
         for (size_t j = 1; j + 1 < arguments.size(); ++j) {
@@ -1092,11 +1148,12 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
                                 types["roughness"] == "vec2" && named["distribution"] == "0";
         std::string counts = "(" + (named.count("weight") ? named["weight"] : std::string("1.0")) + ") >= M_FLOAT_EPS";
         // A lobe that only refracts, or with a weight of zero, gives nothing here whatever the hit: MaterialX returns at once.
-        const bool never = (named.count("weight") && IsLiteral(named["weight"]) && std::atof(named["weight"].c_str()) < 1e-8) ||
+        const bool never = (named.count("weight") && (zero(named["weight"]) || (IsLiteral(named["weight"]) && std::atof(named["weight"].c_str()) < 1e-8))) ||
                            ((function == "mx_generalized_schlick_bsdf" || function == "mx_dielectric_bsdf") && named.count("scatter_mode") &&
                             named["scatter_mode"] == "1");
         // The Fresnel term: MaterialX's function for the model, or the one that looks for a thin film when there may be one.
-        const bool bare = microfacet && IsLiteral(named["thinfilm_thickness"]) && std::atof(named["thinfilm_thickness"].c_str()) <= 0.0;
+        const bool bare = microfacet && (zero(named["thinfilm_thickness"]) ||
+                                         (IsLiteral(named["thinfilm_thickness"]) && std::atof(named["thinfilm_thickness"].c_str()) <= 0.0));
         auto fresnel = [&](std::string const &plain, std::string const &made) {
             if (bare) {
                 return plain;
@@ -1171,8 +1228,17 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
     std::vector<std::string> text = {"// " + name + ": lean " + (lean.empty() ? std::string("none") : Join(std::vector<std::string>(lean.begin(), lean.end()), " ")) + "; own " +
                                      (own.empty() ? std::string("none") : Join(std::vector<std::string>(own.begin(), own.end()), " "))};
     text.insert(text.end(), globals.begin(), globals.end());
-    text.push_back("void " + name + "_prepara(" + parameters + ")");
+    std::vector<std::string> given = Arguments(parameters), constants;
+    for (std::string &parameter : given) {
+        const std::vector<std::string> words = SplitSpace(parameter);
+        if (words.size() == 2 && zeros.count(words[1])) {
+            constants.push_back("    const " + words[0] + " " + words[1] + " = " + (words[0] == "bool" ? "false" : words[0] == "int" ? "0" : "0.0") + ";");
+            parameter += "_given";
+        }
+    }
+    text.push_back("void " + name + "_prepara(" + Join(given, ", ") + ")");
     text.push_back("{");
+    text.insert(text.end(), constants.begin(), constants.end());
     text.insert(text.end(), lines.begin(), lines.begin() + std::min(loop, lines.size()));
     // A normal of no length (an input left at zero) leaves the engine's frame as it is.
     if (ownFrame) {
@@ -1657,6 +1723,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         bool frame = false;        // and it makes the frame of the hit on its own normal
     };
     std::vector<Kind> types;
+    std::map<std::string, std::set<std::string>> zeros;      // per surface node: its parameters that are zero in every material
     std::map<size_t, size_t> typeOf, same;
     std::vector<std::string> nodeOrder;
     std::map<std::string, std::vector<std::vector<std::string>>> nodes;
@@ -1709,6 +1776,43 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
                                 typeOf[k] = t;
                             }
                         }
+                        if (options.fold) {
+                            // The arguments that are an input left at zero in every material with this code.
+                            const std::vector<std::string> given = Arguments(arguments);
+                            std::set<std::string> zero;
+                            for (size_t q = 0; q < parameters.size(); ++q) {
+                                if (parameters[q][0] != "float" && parameters[q][0] != "int" && parameters[q][0] != "bool") {
+                                    continue;
+                                }
+                                bool every = true;
+                                for (size_t t = 0; t < programs.size() && every; ++t) {
+                                    auto twin = same.find(t);
+                                    if (t != k && (twin == same.end() || twin->second != k)) {
+                                        continue;
+                                    }
+                                    every = false;
+                                    for (Input const &input : programs[t].inputs) {
+                                        if (input.name == given[q]) {
+                                            every = true;
+                                            for (size_t d = 0; d < input.size; ++d) {
+                                                every = every && programs[t].defaults[input.offset + d] == 0.0;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (every) {
+                                    zero.insert(parameters[q][1]);
+                                }
+                            }
+                            auto found = zeros.find(function);
+                            if (found == zeros.end()) {
+                                zeros[function] = zero;
+                            } else {
+                                std::set<std::string> both;
+                                std::set_intersection(found->second.begin(), found->second.end(), zero.begin(), zero.end(), std::inserter(both, both.begin()));
+                                found->second = both;
+                            }
+                        }
                         body = body.substr(0, start) + "\n  g_mxa_" + function + " = MxA_" + function + "(" + arguments + ");\n}";
                         const std::string was = "vec4 mtlx_p" + std::to_string(k) + "(Golpe g)";
                         const size_t at = body.find(was);
@@ -1745,7 +1849,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
             for (std::string const &body : bodies) {
                 n += uses(body);
             }
-            kind.lights = SplitAtLights(common, kind.function, signatures, n > 1, split, kind.frame);
+            kind.lights = SplitAtLights(common, kind.function, signatures, n > 1, zeros[kind.function], split, kind.frame);
             kind.frame = kind.frame && kind.lights;
         }
     }

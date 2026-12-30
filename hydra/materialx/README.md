@@ -57,14 +57,17 @@ come from the pipeline cache in about a second):
   and telling the driver not to inline makes the build far slower. Neither is used.
 
 What a surface costs to render, on a scene of five surfaces that each have a native and a MaterialX network
-(2048 passes at 1280x720, RTX 4070, compute tracer / ray pipeline):
+(2048 passes at 1280x720, RTX 4070, compute tracer / ray pipeline). The MaterialX networks are UsdPreviewSurface,
+standard_surface or OpenPBR nodes with the same few inputs set:
 
-| | Time |
-|---|---|
-| native materials, stock shaders | 7.7 s / 6.3 s |
-| native materials, tracer that also holds the MaterialX code | 9.0 s / 7.6 s |
-| MaterialX, each surface cut at its light loop (the default) | 10.3 s / 9.9 s |
-| MaterialX, each surface whole for every light (`MX_LOBES=0`, `HDRETINA_MATERIALX_LOBES=0`) | 11.6 s / 12.3 s |
+| | UsdPreviewSurface | standard_surface | OpenPBR |
+|---|---|---|---|
+| native materials, stock shaders | 7.7 s / 6.3 s | | |
+| MaterialX as hdRetina runs it | 9.6 s / 8.7 s | 9.4 s / 8.4 s | 10.1 s / 8.5 s |
+| the same with `HDRETINA_MATERIALX_FOLD=0` | 10.3 s / 9.9 s | 15.2 s / 14.3 s | 16.4 s / 15.3 s |
+| each surface whole for every light (`HDRETINA_MATERIALX_LOBES=0`) | 11.6 s / 12.3 s | 30.0 s / 26.6 s | 51.8 s / 34.8 s |
+
+Native materials in a scene that also has MaterialX ones take 9.0 s / 7.6 s: the tracer is larger.
 
 A surface node as MaterialX writes it runs its whole graph for every light. The generator cuts it in two: once
 per hit it works out the inputs, the emission, which BSDFs count, and the few values they read, with directions
@@ -78,8 +81,16 @@ forms were compared picture by picture on the 95 lit surfaces of the suite under
 of view and light on the example materials, OpenPBR, glTF PBR and Disney surfaces, and surfaces with tilted,
 mapped and away-facing normals, anisotropy, a thin film, sheen and subsurface: of 335 pictures none differs by more than 0.00001 on average. On this GPU the time
 follows how many separate reads a hit makes and how much it keeps until its lights are evaluated, far more than the
-arithmetic: a material's inputs are read four words at a time for that reason. The table is for
-UsdPreviewSurface; a surface that keeps the engine's frame has not been timed.
+arithmetic: a material's inputs are read four words at a time for that reason.
+
+hdRetina also makes a constant of every input that is zero in all the materials of the scene. A standard surface
+has some forty inputs and most scenes leave sheen, coat, subsurface, transmission, thin film and anisotropy at
+zero: those lobes, and what a hit would keep for them, then leave the code, and when only one normal is left the
+frame is made on it. On the same 335 pictures three then differ, by 0.00006 at most: a surface the suite gives a
+normal of no length, which is undefined, and a normal read from an image seen at a grazing angle, where the shading
+is now around that normal. The price is that the code depends on which inputs are zero, so
+the first material that uses one of them compiles the shaders again. `gen_retina` does it with `MX_FOLD=1`; a
+program made that way must not have those inputs changed afterwards.
 
 Image address modes (constant, clamp, periodic, mirror) are applied in the lookup, world-space nodes get the
 instance's transform, and the view direction a pattern asks for is that of the ray that arrived. A two-number
@@ -91,7 +102,8 @@ hdRetina, built against an OpenUSD that has MaterialX and run with `HDRETINA_MAT
 MaterialX network from Hydra (hdMtlx makes the document). Before it opens the engine it generates the code of the
 scene's networks itself (`hdRetina/mtlxGenerator.cpp`, on the MaterialX libraries OpenUSD already links), compiles
 the tracers around it with glslang, and keeps the result by the hash of the generated code, so a scene whose
-networks differ from an earlier one's only in their numbers reuses its shaders and its compiled pipelines. It needs
+networks differ from an earlier one's only in their numbers (and not in which inputs are zero) reuses its shaders and its
+compiled pipelines. It needs
 glslang on `PATH` (or `HDRETINA_GLSLANG`) and nothing else: no Python. `stage/mtlx.usda` has a network written in
 USD with an image, a material from a `.mtlx` file, a material with both kinds of network, and one that reads its
 coordinates from another primvar; `stage/mtlx.usda.expect` holds what `render_usd` must see. Measured on it (four

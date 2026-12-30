@@ -147,6 +147,7 @@ Built against an OpenUSD that has MaterialX, the delegate can run MaterialX surf
 | `HDRETINA_MATERIALX_CACHE` | Where the shaders made for a scene's networks are kept, one folder per distinct generated code. Defaults to a folder in the temporary directory |
 | `HDRETINA_MATERIALX_DUMP` | A folder to write each material's MaterialX document to |
 | `HDRETINA_MATERIALX_LOBES=0` | Run each surface for every light as MaterialX wrote it, not cut at its light loop. Slower; the response is the same, and it is there to compare the two |
+| `HDRETINA_MATERIALX_FOLD=0` | Keep every input of a surface a number read from the material. By default an input that is zero in every material of the scene is a constant in the code, so the lobes it turns off (sheen, coat, subsurface, thin film) cost nothing; the first use of such an input compiles the shaders again |
 
 The first render of a new set of networks compiles the engine's tracer with their code, which takes from
 tens of seconds to minutes; after that the set is read from the cache. `materialx/stage/mtlx.usda` is a

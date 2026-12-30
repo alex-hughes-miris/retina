@@ -35,6 +35,10 @@ struct Options {
     /// each light runs only the BSDFs that count, those of standard surfaces in a form that shares what they have in
     /// common. The response is the same number. Off, every light runs the surface as MaterialX wrote it.
     bool lobes = true;
+    /// With `lobes`: an input of a surface that is zero in every material there is becomes a constant in the code, so a BSDF
+    /// it turns off (sheen, coat, subsurface, thin film, anisotropy) costs nothing. The code then depends on which inputs
+    /// are zero: only for a caller that generates again when a material's values change, as hdRetina does.
+    bool fold = false;
     /// Kinds of environment block to leave in a surface (INDIRECT, TRANSMISSION). Retina traces those rays itself.
     std::vector<std::string> keep;
     /// The primvars that are Retina's texture coordinates.
