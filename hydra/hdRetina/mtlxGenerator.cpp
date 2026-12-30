@@ -804,12 +804,14 @@ MxrGgx mxr_ggx_rest(float D, float avg, float nv, float nl) {
   float ess = g.ab.x + g.ab.y; g.e = (1.0 - ess) / ess; return g;
 }
 MxrGgx mxr_ggx_iso(vec3 N, vec2 roughness, vec3 h, float nv, float nl) {
-  float a = clamp(roughness.x, M_FLOAT_EPS, 1.0), nh = dot(N, h); vec3 c = h - N * nh;
-  float d = dot(c, c) / (a * a) + nh * nh;
-  return mxr_ggx_rest(1.0 / (M_PI * a * a * d * d), a, nv, nl);
+  float a = clamp(roughness.x, 1e-3, 1.0), nh = dot(N, h), a2 = a * a; vec3 c = h - N * nh;
+  // On a mirror-like gloss, written as the engine writes the one it picks directions by (D_ggx in reflejo.glsl), so that
+  // the two round alike and their ratio is smooth: the form below, which is more exact, leaves rings on such a surface.
+  float d = a < 0.02 ? nh * nh * (a2 - 1.0) + 1.0 : dot(c, c) + a2 * nh * nh;
+  return mxr_ggx_rest(a2 / (M_PI * d * d), a, nv, nl);
 }
 MxrGgx mxr_ggx(vec3 N, vec3 X, vec2 roughness, vec3 h, float nv, float nl) {
-  vec2 a = clamp(roughness, M_FLOAT_EPS, 1.0);
+  vec2 a = clamp(roughness, 1e-3, 1.0);
   X = normalize(X - dot(X, N) * N);
   return mxr_ggx_rest(mx_ggx_NDF(vec3(dot(h, X), dot(h, cross(N, X)), dot(h, N)), a), mx_average_alpha(a), nv, nl);
 }
@@ -831,7 +833,7 @@ void mxr_conductor(MxrGgx g, vec3 F, float weight, inout BSDF bsdf) {
 // that gives a reflectance.
 vec3 mxh_f0(vec3 n, vec3 k) { return ((n - 1.0) * (n - 1.0) + k * k) / ((n + 1.0) * (n + 1.0) + k * k); }
 float mxh_ior(vec3 f0) { float r = sqrt(clamp(dot(f0, vec3(1.0 / 3.0)), 0.0, 0.98)); return (1.0 + r) / (1.0 - r); }
-float mxh_rug(vec2 roughness) { return sqrt(mx_average_alpha(clamp(roughness, M_FLOAT_EPS, 1.0))); }
+float mxh_rug(vec2 roughness) { return sqrt(mx_average_alpha(clamp(roughness, 1e-3, 1.0))); }
 void mxr_oren_nayar(float nv, float nl, float lv, float weight, vec3 color, float roughness, bool energy_compensation, inout BSDF bsdf) {
   vec3 diffuse = energy_compensation ? mx_oren_nayar_compensated_diffuse(nv, nl, lv, roughness, color) : mx_oren_nayar_diffuse(nv, nl, lv, roughness) * color;
   bsdf.response = diffuse * weight * nl * M_PI_INV;
@@ -2056,6 +2058,12 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         }
     }
     result.glsl = Join(text, "\n") + "\n";
+    // MaterialX lets a gloss be as narrow as 1e-8, a mirror in all but name, which no path finds: a surface of roughness 0
+    // would be black between fireflies. The engine's own gloss stops at 1e-3 (capas() in reflejo.glsl), and so do these.
+    const std::string narrow = "vec2 safeAlpha = clamp(roughness, M_FLOAT_EPS, 1.0);";
+    for (size_t at = result.glsl.find(narrow); at != std::string::npos; at = result.glsl.find(narrow, at)) {
+        result.glsl.replace(at, narrow.size(), "vec2 safeAlpha = clamp(roughness, 1e-3, 1.0);");
+    }
 
     size_t bad = 0, characters = 0;
     for (Program const &p : programs) {

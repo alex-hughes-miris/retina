@@ -94,17 +94,38 @@ the first material that uses one of them compiles the shaders again. `gen_retina
 program made that way must not have those inputs changed afterwards.
 
 The program gives the response of the surface; where a path goes next is still picked by Retina's own layers (a
-diffuse one, a glossy one, a coat). At each hit the program tells them what it is like, from the BSDFs that count
-there and the share each has of the result through the mixes and layers: the colour and share of what scatters wide,
-the colour and share of the metal (a conductor, or a Schlick lobe with nothing under it), the roughness and index of
-refraction of the gloss, and the weight and roughness of a coat (one glossy lobe on top of the whole, or under
-fuzz). This changes only the noise. On the scene of the table, 16 passes are 0.014 to 0.015 away from the converged
-picture (root mean square) for the three surface models, as with native materials (0.0147); with
-`HDRETINA_MATERIALX_HINTS=0` they are 0.084 to 0.097 away. A pass costs a quarter more. The pictures of the 335
-comparisons above, which have one light and no bounce, are the same to the last bit either way, and 4096 passes with
-and without differ only by noise (averaged over blocks of 16 and of 80 pixels the difference falls by 16 and by 80),
-in the engine's exact mode also with a mirror-like coat and sheen. In its default mode the engine clamps rare very
-bright paths, and a surface sampled badly has more of them: there a coated scene came out 3% darker without hints.
+diffuse one, a glossy one, a coat). At each hit a surface that was cut tells them what it is like, from the BSDFs
+that count there and the share each has of the result through the mixes and layers: the colour and share of what
+scatters wide, the colour and share of the metal (a conductor, or a Schlick lobe with nothing under it), the
+roughness and index of refraction of the gloss, and the weight and roughness of a coat (one glossy lobe on top of
+the whole, or under fuzz). The engine only keeps its coat layer in a scene where a material has a coat, so such a
+program has `"coat": true` in `programs.json` and hdRetina gives its material one; another host must do the same.
+The response is not touched, so this changes the noise, and the albedo the engine hands to a denoiser, which is now
+that of the network. Measured as the root mean square distance of 16 passes from the converged picture:
+
+| | with | `HDRETINA_MATERIALX_HINTS=0` | native materials |
+|---|---|---|---|
+| the scene of the table, each of the three surface models | 0.014 to 0.015 | 0.084 to 0.097 | 0.0147 |
+| standard_surface with a coat of roughness 0.05 and sheen on two of the five | 0.082 | 0.24 | 0.078 |
+| glTF PBR, Disney with sheen, a metal and a thin-filmed gloss of roughness 0 | 0.019 | 0.26 | |
+
+A pass costs about a quarter more, in both tracers. The pictures of the comparisons above, which have one light
+and no bounce, are the same to the last bit either way. With bounces, 4096 passes with and without differ only by
+noise where the surface can be found without (averaged over blocks of 16 and of 80 pixels the difference falls by
+16 and by 80), and the engine's exact mode gives the same picture as its default mode to 0.002. The default mode
+clamps rare very bright paths after the first bounce, and a surface sampled badly has more of them: the coated scene
+is 4% darker than the exact mode without hints and 1.3% with (native materials: none).
+
+MaterialX lets the width of a gloss go down to 1e-8, a mirror in all but name, which no path can find: a metal of
+roughness 0 was black between fireflies. Retina's gloss stops at 1e-3 (a roughness of 0.03), and the generated code
+now stops MaterialX's there too, in both forms. On such a surface the microfacet term is also written the way the
+engine writes the one it samples with, so the two round alike; a more exact form left rings.
+
+Known difference: with the floor, a surface of roughness under 0.03 seen exactly along the mirror direction of a
+distant light shows a small bright highlight where MaterialX's renderer shows none, as Retina's native materials
+do. That is 16 of the 335 pictures (gold, car paint, the thin film tests and one node graph of the suite), which
+were close to the reference and now differ. On the same pictures the cut form and the whole surface now differ in
+six, by 0.004 at most, for the rounding just described.
 
 Image address modes (constant, clamp, periodic, mirror) are applied in the lookup, world-space nodes get the
 instance's transform, and the view direction a pattern asks for is that of the ray that arrived. A two-number
