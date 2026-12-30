@@ -31,6 +31,10 @@ struct Options {
     MaterialX::ConstDocumentPtr libraries;
     /// Inputs as constants in the code: fastest to draw, and a new shader for every change of a value.
     bool bake = false;
+    /// Cut each surface node at its light loop, so that a hit prepares it once and each light runs only the BSDFs that can
+    /// reach the result. The numbers are the same. Off by default: on the driver measured it is no faster, because the cost
+    /// follows the size of the code at each place a material is evaluated and not what one ray runs of it.
+    bool lobes = false;
     /// Kinds of environment block to leave in a surface (INDIRECT, TRANSMISSION). Retina traces those rays itself.
     std::vector<std::string> keep;
     /// The primvars that are Retina's texture coordinates.

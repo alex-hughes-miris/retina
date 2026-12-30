@@ -80,8 +80,18 @@ int main(int argc, char **argv) {
     for (int r = 0; r < 3; r++) t[9 + r] = (r < 2 ? -1.f : 0.f) - (t[r] * O[0] + t[3 + r] * O[1] + t[6 + r] * O[2]);
     check(retina_add_object(engine, mesh, mat, t, 12, &object), "add_object");
 
-    const float D = 10.f, eye[3] = {0, 0, D}, target[3] = {0, 0, 0}, white[3] = {1, 1, 1};
-    check(retina_set_camera(engine, eye, 3, target, 3, 0, 2.f * atanf(.9f / D) * 57.29577951308232f, 0, 0), "set_camera");
+    // MX_VIEW=x,y,z: the direction the quad is seen from. The frame narrows with the slant so that it shows nothing but the quad.
+    const float D = 10.f, target[3] = {0, 0, 0}, white[3] = {1, 1, 1};
+    float eye[3] = {0, 0, 1}, half = .9f;
+    if (getenv("MX_VIEW")) {
+        if (sscanf(getenv("MX_VIEW"), "%f,%f,%f", &eye[0], &eye[1], &eye[2]) != 3) { fprintf(stderr, "MX_VIEW=x,y,z\n"); return 2; }
+        float len = sqrtf(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+        if (!(len > 0.f) || eye[2] <= 0.f) { fprintf(stderr, "MX_VIEW must look at the front of the quad\n"); return 2; }
+        for (int j = 0; j < 3; j++) eye[j] /= len;
+        if (eye[2] <= .999f) half = .8f * eye[2];
+    }
+    for (int j = 0; j < 3; j++) eye[j] *= D;
+    check(retina_set_camera(engine, eye, 3, target, 3, 0, 2.f * atanf(half / D) * 57.29577951308232f, 0, 0), "set_camera");
     const char *lit = getenv("MX_LIT");
     if (lit) {
         float to[3] = {0, 0, 1}; const float black[3] = {0, 0, 0};

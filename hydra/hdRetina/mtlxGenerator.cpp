@@ -727,6 +727,212 @@ bool SurfaceTail(std::string const &body, size_t *start, std::string *function, 
     return true;
 }
 
+/// True for a constant: numbers, true, false and constructors of them.
+bool IsLiteral(std::string const &expression)
+{
+    for (size_t i = 0; i < expression.size();) {
+        if (!IsWord(expression[i])) {
+            ++i;
+            continue;
+        }
+        size_t end = i;
+        while (end < expression.size() && (IsWord(expression[end]) || expression[end] == '.')) {
+            ++end;
+        }
+        const std::string word = expression.substr(i, end - i);
+        const bool number = (word[0] >= '0' && word[0] <= '9') || word[0] == '.';
+        if (!number && word != "vec2" && word != "vec3" && word != "vec4" && word != "true" && word != "false") {
+            return false;
+        }
+        i = end;
+    }
+    return true;
+}
+
+/// A surface node as MaterialX writes it runs its whole graph for every light: the nodes that prepare its inputs, then every
+/// BSDF in it, then the emission. A path tracer asks for one light at a time, at several places for each hit, and most of
+/// that work is the same each time. This cuts the function `name`, found in `code`, in two:
+///   <name>_prepara(...)   once per hit: the inputs, the emission and the opacity, and which BSDFs can reach the result
+///                         (one behind a mix of zero cannot);
+///   <name>_responde(L, V) for one light: the BSDFs that can reach the result, with MaterialX's own functions, combined as
+///                         the graph says.
+/// The result is the same number as before. False, with `code` as it was, for a function that is not laid out that way.
+bool SplitAtLights(std::string &code, std::string const &name, std::map<std::string, std::vector<std::string>> const &signatures, std::string &split)
+{
+    const size_t at = code.find("\nvoid " + name + "(");
+    if (at == std::string::npos) {
+        return false;
+    }
+    const size_t open = code.find('(', at), close = code.find(')', open), first = code.find('{', close);
+    if (close == std::string::npos || first == std::string::npos) {
+        return false;
+    }
+    size_t last = first;
+    for (int depth = 0; last < code.size(); ++last) {
+        if (code[last] == '{') {
+            ++depth;
+        } else if (code[last] == '}' && --depth == 0) {
+            break;
+        }
+    }
+    if (last >= code.size()) {
+        return false;
+    }
+    const std::string parameters = code.substr(open + 1, close - open - 1);
+    const std::vector<std::string> lines = SplitChar(code.substr(first + 1, last - first - 1), '\n');
+    auto find = [&](size_t from, size_t to, std::string const &start) {
+        for (size_t i = from; i < to && i < lines.size(); ++i) {
+            if (StartsWith(Strip(lines[i]), start)) {
+                return i;
+            }
+        }
+        return lines.size();
+    };
+    const size_t loop = find(0, lines.size(), "// Light loop"), head = find(loop, lines.size(), "for (");
+    if (head + 1 >= lines.size() || Strip(lines[head + 1]) != "{") {
+        return false;
+    }
+    size_t end = head + 1;
+    for (int depth = 0; end < lines.size(); ++end) {
+        for (char c : lines[end]) {
+            depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+        }
+        if (depth == 0) {
+            break;
+        }
+    }
+    const size_t closure = find(head, end, "ClosureData closureData = ClosureData("), sum = find(closure, end, "// Accumulate");
+    if (end >= lines.size() || closure >= end || sum + 1 >= end) {
+        return false;
+    }
+    auto inside = [](std::string const &line) {
+        const size_t a = line.find('('), b = line.rfind(')');
+        return a == std::string::npos || b == std::string::npos || b < a ? std::string() : line.substr(a + 1, b - a - 1);
+    };
+    // ClosureData(kind, L, V, N, P, occlusion)
+    const std::vector<std::string> made = Arguments(inside(lines[closure].substr(lines[closure].find('=') + 1)));
+    if (made.size() != 6 || made[1] != "L" || made[2] != "V") {
+        return false;
+    }
+    std::string result;
+    {
+        const std::string line = Strip(lines[sum + 1]);     // <surface>.color += lightShader.intensity * <bsdf>.response;
+        const size_t times = line.find(" * "), tail = line.rfind(".response;");
+        if (line.find(".color += lightShader.intensity * ") == std::string::npos || tail == std::string::npos || tail != line.size() - 10) {
+            return false;
+        }
+        result = line.substr(times + 3, tail - times - 3);
+    }
+    const std::string g = "g_" + name + "_";
+    std::vector<std::string> globals = {"vec3 " + g + "N, " + g + "P; float " + g + "occ, " + g + "op; uint " + g + "act;"};
+    std::vector<std::string> keep = {"    " + g + "N = " + made[3] + "; " + g + "P = " + made[4] + "; " + g + "occ = " + made[5] + ";"};
+    std::vector<std::string> respond, reach;      // reach: in the order of the graph; it is written out backwards
+    std::vector<std::string> declared, leaves;
+    size_t kept = 0;
+    for (size_t i = closure + 1; i < sum; ++i) {
+        const std::string line = Strip(lines[i]);
+        if (line.empty() || StartsWith(line, "//")) {
+            continue;
+        }
+        if (StartsWith(line, "BSDF ") && line.find(" = BSDF(") != std::string::npos) {
+            declared.push_back(line.substr(5, line.find(" = ") - 5));
+            respond.push_back("    " + line);
+            continue;
+        }
+        const size_t paren = line.find('(');
+        if (paren == std::string::npos || line.size() < 2 || line.compare(line.size() - 2, 2, ");") != 0) {
+            return false;
+        }
+        const std::string function = line.substr(0, paren);
+        std::vector<std::string> arguments = Arguments(inside(line));
+        auto signature = signatures.find(function);
+        if (signature == signatures.end() || signature->second.size() != arguments.size() || arguments.size() < 2 ||
+            arguments[0] != "closureData" || declared.empty() || arguments.back() != declared.back()) {
+            return false;
+        }
+        std::vector<std::string> inputs;       // the BSDFs this one is made of
+        for (size_t j = 1; j + 1 < arguments.size(); ++j) {
+            if (std::find(declared.begin(), declared.end(), arguments[j]) != declared.end()) {
+                inputs.push_back(arguments[j]);
+            }
+        }
+        for (size_t j = 1; j + 1 < arguments.size(); ++j) {
+            if (std::find(declared.begin(), declared.end(), arguments[j]) != declared.end()) {
+                continue;
+            }
+            if (IsLiteral(arguments[j])) {
+                continue;
+            }
+            const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
+            if (parameter.size() < 2 || !PLAIN.count(parameter[parameter.size() - 2])) {
+                return false;
+            }
+            const std::string global = g + std::to_string(kept++);
+            globals.push_back(parameter[parameter.size() - 2] + " " + global + ";");
+            keep.push_back("    " + global + " = " + arguments[j] + ";");
+            arguments[j] = global;
+        }
+        const std::string call = function + "(" + Join(arguments, ", ") + ");", out = "mxl_" + arguments.back();
+        if (inputs.empty()) {
+            respond.push_back("    if ((" + g + "act & " + std::to_string(1u << leaves.size()) + "u) != 0u) " + call);
+            leaves.push_back(out);
+            if (leaves.size() > 30) {
+                return false;
+            }
+        } else {
+            respond.push_back("    " + call);
+            if (function == "mx_mix_bsdf" && arguments.size() == 5 && inputs.size() == 2) {     // (closure, fg, bg, mix, out)
+                reach.push_back("    if (" + out + ") { mxl_" + arguments[1] + " = mxl_" + arguments[1] + " || " + arguments[3] + " != 0.0; mxl_" +
+                                arguments[2] + " = mxl_" + arguments[2] + " || " + arguments[3] + " != 1.0; }");
+            } else {
+                std::string all;
+                for (std::string const &input : inputs) {
+                    all += " mxl_" + input + " = true;";
+                }
+                reach.push_back("    if (" + out + ") {" + all + " }");
+            }
+        }
+    }
+    if (leaves.empty() || std::find(declared.begin(), declared.end(), result) == declared.end()) {
+        return false;
+    }
+    // What the surface does to its colour after the lights: <surface>.color *= <opacity>;
+    std::string opacity = "1.0";
+    for (size_t i = end + 1; i < lines.size(); ++i) {
+        const std::string line = Strip(lines[i]);
+        const size_t times = line.find(".color *= ");
+        if (times != std::string::npos && line.back() == ';') {
+            opacity = line.substr(times + 10, line.size() - times - 11);
+        }
+    }
+    std::vector<std::string> text = globals;
+    text.push_back("void " + name + "_prepara(" + parameters + ")");
+    text.push_back("{");
+    text.insert(text.end(), lines.begin(), lines.begin() + std::min(loop, lines.size()));
+    text.insert(text.end(), keep.begin(), keep.end());
+    text.push_back("    " + g + "op = " + opacity + ";");
+    for (std::string const &name : declared) {
+        text.push_back("    bool mxl_" + name + " = " + (name == result ? "true" : "false") + ";");
+    }
+    text.insert(text.end(), reach.rbegin(), reach.rend());
+    std::string bits = "0u";
+    for (size_t k = 0; k < leaves.size(); ++k) {
+        bits += " | (" + leaves[k] + " ? " + std::to_string(1u << k) + "u : 0u)";
+    }
+    text.push_back("    " + g + "act = " + bits + ";");
+    text.insert(text.end(), lines.begin() + end + 1, lines.end());
+    text.push_back("}");
+    text.push_back("vec3 " + name + "_responde(vec3 L, vec3 V)");
+    text.push_back("{");
+    text.push_back("    ClosureData closureData = ClosureData(" + made[0] + ", L, V, " + g + "N, " + g + "P, " + g + "occ);");
+    text.insert(text.end(), respond.begin(), respond.end());
+    text.push_back("    return " + result + ".response * " + g + "op;");
+    text.push_back("}");
+    code = code.substr(0, at + 1) + code.substr(last + 1);
+    split += Join(text, "\n") + "\n\n";
+    return true;
+}
+
 std::string JsonString(std::string const &s)
 {
     std::string out = "\"";
@@ -1078,7 +1284,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         "vec3 u_viewPosition; int u_numActiveLightSources = 0; const bool u_refractionTwoSided = false;",
         "// Object to world of the instance that was hit, for the nodes that change space.",
         "mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;",
-        "vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g;",
+        "vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g; vec3 g_mtlx_P;",
         vertexData,
         "MxVd vd;",
         "// Texels as stored, filtered at the base level; the colour transform is MaterialX code that runs after, as in the reference.",
@@ -1124,7 +1330,9 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         return Rehost(code, calls, "mx_retina_", withLookups ? std::map<std::string, std::string>{{"sampler2D", "MxTex"}}
                                                               : std::map<std::string, std::string>{});
     };
-    text.push_back(ImageNodes(rehost(strip(Join(shared, "\n\n")), true)));
+    std::string common = ImageNodes(rehost(strip(Join(shared, "\n\n")), true));
+    const size_t commonAt = text.size();
+    text.push_back("");
     text.push_back("");
 
     // A surface program that ends in one call of a surface node (standard_surface and the like) is split there: the
@@ -1151,6 +1359,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         bool node;
         std::string function;
         size_t program;
+        bool lights = false;       // its function was cut in two at the light loop
     };
     std::vector<Kind> types;
     std::map<size_t, size_t> typeOf, same;
@@ -1222,6 +1431,14 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         }
         bodies[k] = body;
     }
+    std::string split;
+    if (options.lobes) {
+        for (Kind &kind : types) {
+            kind.lights = kind.node && SplitAtLights(common, kind.function, signatures, split);
+        }
+    }
+    common += "\n\n" + split;
+    text[commonAt] = common;
     for (std::string const &f : nodeOrder) {
         std::string fields;
         for (auto const &q : nodes[f]) {
@@ -1234,19 +1451,45 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     text.push_back("// The response of the surface at this hit, for the view and light set in the globals. `t` is the kind of surface.");
     text.push_back("vec3 mtlx_surface(uint t) {");
     text.push_back("  switch (t) {");
+    auto arguments = [&](Kind const &kind) {
+        std::vector<std::string> fields;
+        for (auto const &q : nodes[kind.function]) {
+            fields.push_back("g_mxa_" + kind.function + "." + q[1]);
+        }
+        return Join(fields, ", ");
+    };
     for (size_t j = 0; j < types.size(); ++j) {
+        if (types[j].lights) {
+            continue;
+        }
         if (types[j].node) {
-            std::vector<std::string> fields;
-            for (auto const &q : nodes[types[j].function]) {
-                fields.push_back("g_mxa_" + types[j].function + "." + q[1]);
-            }
             text.push_back("    case " + std::to_string(j) + "u: { surfaceshader r = surfaceshader(vec3(0.0), vec3(0.0)); " + types[j].function + "(" +
-                           Join(fields, ", ") + ", r); return r.color; }");
+                           arguments(types[j]) + ", r); return r.color; }");
         } else {
             text.push_back("    case " + std::to_string(j) + "u: return mtlx_p" + std::to_string(types[j].program) + "(g_mtlx_g).rgb;");
         }
     }
     text.insert(text.end(), {"  }", "  return vec3(0.);", "}"});
+    text.push_back("// Once per hit: what the surface emits. A surface cut at its lights also keeps what its response will need.");
+    text.push_back("vec3 mtlx_prepara(uint t) {");
+    text.push_back("  switch (t) {");
+    for (size_t j = 0; j < types.size(); ++j) {
+        if (types[j].lights) {
+            text.push_back("    case " + std::to_string(j) + "u: { surfaceshader r = surfaceshader(vec3(0.0), vec3(0.0)); " + types[j].function + "_prepara(" +
+                           arguments(types[j]) + ", r); return r.color; }");
+        }
+    }
+    text.insert(text.end(), {"  }", "  u_numActiveLightSources = 0; return mtlx_surface(t);", "}"});
+    text.push_back("// The response to one light of radiance 1 from `L`, seen from `V`: both in the world, and the cosine is in it.");
+    text.push_back("vec3 mtlx_responde(uint t, vec3 L, vec3 V) {");
+    text.push_back("  switch (t) {");
+    for (size_t j = 0; j < types.size(); ++j) {
+        if (types[j].lights) {
+            text.push_back("    case " + std::to_string(j) + "u: return " + types[j].function + "_responde(L, V);");
+        }
+    }
+    text.insert(text.end(), {"  }", "  g_mtlx_L = L; u_viewPosition = g_mtlx_P + V; u_numActiveLightSources = 1;",
+                             "  return mtlx_surface(t) - g_mtlx_emision;", "}"});
     text.push_back("// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.");
     text.push_back("void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {");
     {
@@ -1279,14 +1522,13 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     }
     text.insert(text.end(), {"    default: s.base = vec3(1., 0., 1.); return;",
                              "  }",
-                             "  g_mtlx_g = g; g_mtlx_B = base(s.n); u_viewPosition = g.p - d; u_numActiveLightSources = 0;",
-                             "  g_mtlx_emision = mtlx_surface(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
+                             "  g_mtlx_g = g; g_mtlx_P = g.p; g_mtlx_B = base(s.n); u_viewPosition = g.p - d;",
+                             "  g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
                              "}",
                              "// Response times cosine for a view `o` and a light `i` in the frame of the shading normal (z).",
                              "vec3 mtlx_evalua(vec3 o, vec3 i) {",
                              "  if (i.z <= 0. || o.z <= 0.) return vec3(0.);",
-                             "  g_mtlx_L = g_mtlx_B * i; u_viewPosition = vd.positionWorld + g_mtlx_B * o; u_numActiveLightSources = 1;",
-                             "  return max(mtlx_surface(g_mtlx_prog - 1u) - g_mtlx_emision, vec3(0.));",
+                             "  return max(mtlx_responde(g_mtlx_prog - 1u, g_mtlx_B * i, g_mtlx_B * o), vec3(0.));",
                              "}",
                              ""});
     {

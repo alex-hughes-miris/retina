@@ -61,6 +61,7 @@ int main(int argc, char **argv)
     const std::string root = Env("MATERIALX_ROOT");
     options.search = !root.empty() && std::filesystem::is_directory(root) ? MaterialX::FileSearchPath(root) : MaterialX::getDefaultDataSearchPath();
     options.bake = !Env("MX_BAKE").empty();
+    options.lobes = Env("MX_LOBES") == "1";
     options.keep = Split(Env("MX_KEEP"), ',');
     options.uvNames = Split(Env("MX_UV", "st"), ',');
     options.distanceUnit = Env("MX_DISTANCE_UNIT", "meter");

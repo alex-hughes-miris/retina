@@ -31,8 +31,11 @@ world = mx.Matrix44(*[float(x) for x in np.concatenate([np.concatenate([A.T, np.
 D = 10.
 cam = mr.Camera.create()
 cam.setWorldMatrix(world)
-cam.setViewMatrix(mr.Camera.createViewMatrix(mx.Vector3(0, 0, D), mx.Vector3(0, 0, 0), mx.Vector3(0, 1, 0)))
-h = .9   # the frame shows the middle 90 % of the quad, so no pixel sees past its edge
+# REF_VIEW=x,y,z: the direction the quad is seen from (as MX_VIEW in mx_host.c). The frame narrows with the slant so that
+# it still shows nothing but the quad.
+eye = np.array([float(x) for x in os.environ.get('REF_VIEW', '0,0,1').split(',')]); eye /= np.linalg.norm(eye)
+cam.setViewMatrix(mr.Camera.createViewMatrix(mx.Vector3(*(D * eye)), mx.Vector3(0, 0, 0), mx.Vector3(0, 1, 0)))
+h = .9 if eye[2] > .999 else .8 * eye[2]   # the frame shows the middle of the quad, so no pixel sees past its edge
 light = os.environ.get('REF_LIGHT')
 if light:
     near = .1; k = h * near / D
