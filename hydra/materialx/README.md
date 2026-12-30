@@ -63,8 +63,9 @@ standard_surface or OpenPBR nodes with the same few inputs set:
 | | UsdPreviewSurface | standard_surface | OpenPBR |
 |---|---|---|---|
 | native materials, stock shaders | 7.7 s / 6.3 s | | |
-| MaterialX as hdRetina runs it | 9.6 s / 8.7 s | 9.4 s / 8.4 s | 10.1 s / 8.5 s |
-| the same with `HDRETINA_MATERIALX_FOLD=0` | 10.3 s / 9.9 s | 15.2 s / 14.3 s | 16.4 s / 15.3 s |
+| MaterialX as hdRetina runs it | 12.0 s / 11.0 s | 11.9 s / 10.6 s | 13.0 s / 10.6 s |
+| the same with `HDRETINA_MATERIALX_HINTS=0` | 9.6 s / 8.7 s | 9.4 s / 8.4 s | 10.1 s / 8.5 s |
+| with `HDRETINA_MATERIALX_HINTS=0` and `HDRETINA_MATERIALX_FOLD=0` | 10.3 s / 9.9 s | 15.2 s / 14.3 s | 16.4 s / 15.3 s |
 | each surface whole for every light (`HDRETINA_MATERIALX_LOBES=0`) | 11.6 s / 12.3 s | 30.0 s / 26.6 s | 51.8 s / 34.8 s |
 
 Native materials in a scene that also has MaterialX ones take 9.0 s / 7.6 s: the tracer is larger.
@@ -91,6 +92,19 @@ normal of no length, which is undefined, and a normal read from an image seen at
 is now around that normal. The price is that the code depends on which inputs are zero, so
 the first material that uses one of them compiles the shaders again. `gen_retina` does it with `MX_FOLD=1`; a
 program made that way must not have those inputs changed afterwards.
+
+The program gives the response of the surface; where a path goes next is still picked by Retina's own layers (a
+diffuse one, a glossy one, a coat). At each hit the program tells them what it is like, from the BSDFs that count
+there and the share each has of the result through the mixes and layers: the colour and share of what scatters wide,
+the colour and share of the metal (a conductor, or a Schlick lobe with nothing under it), the roughness and index of
+refraction of the gloss, and the weight and roughness of a coat (one glossy lobe on top of the whole, or under
+fuzz). This changes only the noise. On the scene of the table, 16 passes are 0.014 to 0.015 away from the converged
+picture (root mean square) for the three surface models, as with native materials (0.0147); with
+`HDRETINA_MATERIALX_HINTS=0` they are 0.084 to 0.097 away. A pass costs a quarter more. The pictures of the 335
+comparisons above, which have one light and no bounce, are the same to the last bit either way, and 4096 passes with
+and without differ only by noise (averaged over blocks of 16 and of 80 pixels the difference falls by 16 and by 80),
+in the engine's exact mode also with a mirror-like coat and sheen. In its default mode the engine clamps rare very
+bright paths, and a surface sampled badly has more of them: there a coated scene came out 3% darker without hints.
 
 Image address modes (constant, clamp, periodic, mirror) are applied in the lookup, world-space nodes get the
 instance's transform, and the view direction a pattern asks for is that of the ray that arrived. A two-number

@@ -168,7 +168,8 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
     const uint64_t stamp = HashFiles(engine, HashFiles({PLUG_THIS_PLUGIN->GetPath()}, 0));
     const bool lobes = TfGetenv("HDRETINA_MATERIALX_LOBES", "1") != "0";
     const bool fold = lobes && TfGetenv("HDRETINA_MATERIALX_FOLD", "1") != "0";
-    std::string all = Hex(stamp) + TfStringJoin(uvs.begin(), uvs.end(), ",") + (lobes ? "" : " whole") + (fold ? " fold" : "");
+    const bool hints = lobes && TfGetenv("HDRETINA_MATERIALX_HINTS", "1") != "0";
+    std::string all = Hex(stamp) + TfStringJoin(uvs.begin(), uvs.end(), ",") + (lobes ? "" : " whole") + (fold ? " fold" : "") + (hints ? "" : " plain");
     size_t count = 0;
     for (auto &entry : distinct) {
         entry.second = count++;
@@ -196,6 +197,7 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
         options.uvNames.assign(uvs.begin(), uvs.end());
         options.lobes = lobes;
         options.fold = fold;
+        options.hints = hints;
         std::vector<hdRetinaMtlx::Spec> specs;
         hdRetinaMtlx::Result result;
         try {
@@ -258,6 +260,8 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
             continue;
         }
         made[k].program = uint32_t(number->second.GetInt());
+        auto coat = p.find("coat");
+        made[k].coat = coat != p.end() && coat->second.IsBool() && coat->second.GetBool();
         auto images = p.find("images");
         if (images != p.end() && images->second.IsArray()) {
             for (JsValue const &image : images->second.GetJsArray()) {

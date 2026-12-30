@@ -27,6 +27,8 @@ struct HdRetinaMtlxProgram {
     std::vector<float> values;
     /// Its image files, in the order the program reads them; empty for one the document leaves unset.
     std::vector<std::string> images;
+    /// Its surface has a coat for the engine to sample, which the engine only does in a scene with a coated material.
+    bool coat = false;
 };
 
 /// The shaders made for the MaterialX networks of one scene.

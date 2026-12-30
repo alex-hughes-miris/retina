@@ -5,6 +5,7 @@
 // (environment, transmission), MX_UV names the geometric properties that are texture coordinates,
 // MX_DISTANCE_UNIT is the scene's unit and MX_LOBES=0 leaves each surface whole, not cut at its light loop.
 // MX_FOLD=1 makes constants of the inputs that are zero in every material given (do not change those inputs after).
+// MX_HINTS=0 leaves the engine sampling a MaterialX surface as the plain one its material describes.
 #include "../hdRetina/mtlxGenerator.h"
 
 #include <MaterialXFormat/Util.h>
@@ -66,6 +67,7 @@ int main(int argc, char **argv)
     options.bake = !Env("MX_BAKE").empty();
     options.lobes = Env("MX_LOBES", "1") != "0";
     options.fold = Env("MX_FOLD") == "1";
+    options.hints = Env("MX_HINTS", "1") != "0";
     options.keep = Split(Env("MX_KEEP"), ',');
     options.uvNames = Split(Env("MX_UV", "st"), ',');
     options.distanceUnit = Env("MX_DISTANCE_UNIT", "meter");

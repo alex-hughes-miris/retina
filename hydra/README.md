@@ -148,6 +148,7 @@ Built against an OpenUSD that has MaterialX, the delegate can run MaterialX surf
 | `HDRETINA_MATERIALX_DUMP` | A folder to write each material's MaterialX document to |
 | `HDRETINA_MATERIALX_LOBES=0` | Run each surface for every light as MaterialX wrote it, not cut at its light loop. Slower; the response is the same, and it is there to compare the two |
 | `HDRETINA_MATERIALX_FOLD=0` | Keep every input of a surface a number read from the material. By default an input that is zero in every material of the scene is a constant in the code, so the lobes it turns off (sheen, coat, subsurface, thin film) cost nothing; the first use of such an input compiles the shaders again |
+| `HDRETINA_MATERIALX_HINTS=0` | Do not tell the engine what a MaterialX surface is like. The engine picks the directions of its bounces with its own layers; by default they get the colour, metal, roughness, index of refraction and coat the network has at each hit. Without, the picture converges to the same thing with about six times the noise at equal passes |
 
 The first render of a new set of networks compiles the engine's tracer with their code, which takes from
 tens of seconds to minutes; after that the set is read from the cache. `materialx/stage/mtlx.usda` is a

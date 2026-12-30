@@ -39,6 +39,10 @@ struct Options {
     /// it turns off (sheen, coat, subsurface, thin film, anisotropy) costs nothing. The code then depends on which inputs
     /// are zero: only for a caller that generates again when a material's values change, as hdRetina does.
     bool fold = false;
+    /// With `lobes`: the engine picks its directions with its own layers, and these are told what the surface is like
+    /// (colour, metal, roughness, index of refraction, coat) from the values of the network at the hit. The picture
+    /// converges to the same thing without; it takes several times the passes.
+    bool hints = true;
     /// Kinds of environment block to leave in a surface (INDIRECT, TRANSMISSION). Retina traces those rays itself.
     std::vector<std::string> keep;
     /// The primvars that are Retina's texture coordinates.
@@ -73,6 +77,8 @@ struct Program {
     std::string kind, type;
     /// The surface node its code was split at, if it was.
     std::string node;
+    /// Its surface has a coat the engine is told to sample (Options.hints): the engine only does with a material that has one.
+    bool coat = false;
     /// The program whose code it runs, when its own would be the same; 0 otherwise.
     unsigned sameAs = 0;
     /// It reads words of its material, so the material must have been given them (retina_set_material_inputs).
