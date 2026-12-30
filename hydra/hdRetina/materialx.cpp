@@ -166,7 +166,8 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
     std::vector<std::string> engine = Files(sources, {".glsl", ".comp"}), compiled = Files(stock, {".spv"});
     engine.insert(engine.end(), compiled.begin(), compiled.end());
     const uint64_t stamp = HashFiles(engine, HashFiles({PLUG_THIS_PLUGIN->GetPath()}, 0));
-    std::string all = Hex(stamp) + TfStringJoin(uvs.begin(), uvs.end(), ",");
+    const bool lobes = TfGetenv("HDRETINA_MATERIALX_LOBES", "1") != "0";
+    std::string all = Hex(stamp) + TfStringJoin(uvs.begin(), uvs.end(), ",") + (lobes ? "" : " whole");
     size_t count = 0;
     for (auto &entry : distinct) {
         entry.second = count++;
@@ -192,6 +193,7 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
         }
         options.libraries = HdMtlxStdLibraries();
         options.uvNames.assign(uvs.begin(), uvs.end());
+        options.lobes = lobes;
         std::vector<hdRetinaMtlx::Spec> specs;
         hdRetinaMtlx::Result result;
         try {

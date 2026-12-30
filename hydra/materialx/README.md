@@ -56,6 +56,27 @@ come from the pipeline cache in about a second):
 - a callable shader per program in the ray pipeline loads fast but renders about thirteen times slower,
   and telling the driver not to inline makes the build far slower. Neither is used.
 
+What a surface costs to render, on a scene of five surfaces that each have a native and a MaterialX network
+(2048 passes at 1280x720, RTX 4070, compute tracer / ray pipeline):
+
+| | Time |
+|---|---|
+| native materials, stock shaders | 7.7 s / 6.3 s |
+| native materials, tracer that also holds the MaterialX code | 9.0 s / 7.6 s |
+| MaterialX, each surface cut at its light loop (the default) | 10.3 s / 9.9 s |
+| MaterialX, each surface whole for every light (`MX_LOBES=0`, `HDRETINA_MATERIALX_LOBES=0`) | 11.6 s / 12.3 s |
+
+A surface node as MaterialX writes it runs its whole graph for every light. The generator cuts it in two: once
+per hit it works out the inputs, the emission, which BSDFs count, and the few values they read, with directions
+already in a frame made on the surface's own normal (which becomes the engine's shading normal); for each light it
+runs only those BSDFs. Generalized Schlick, dielectric, conductor and Oren-Nayar, which standard surfaces are made
+of, have a form here that shares the microfacet term and the albedo of the roughness between lobes; every other
+BSDF is MaterialX's own function. The formulas are MaterialX's: on the 95 lit surfaces of the suite, the example
+materials from seven directions, and surfaces with tilted and mapped normals, anisotropy, a thin film, sheen and
+subsurface, the two forms give the same picture (mean difference under 0.00002). On this GPU the time follows how
+many separate reads a hit makes and how much it keeps until its lights are evaluated, far more than the
+arithmetic: a material's inputs are read four words at a time for that reason.
+
 Image address modes (constant, clamp, periodic, mirror) are applied in the lookup, world-space nodes get the
 instance's transform, and the view direction a pattern asks for is that of the ray that arrived. A two-number
 geometric property named in `MX_UV` (default `st`) is Retina's texture coordinates.

@@ -792,15 +792,59 @@ bool IsLiteral(std::string const &expression)
     return true;
 }
 
+/// MaterialX's reflection lobes for one light, written for a path tracer. Its own functions work out, in every lobe, the
+/// microfacet term and the albedo of the roughness, and carry the cases for refraction and the environment. Here lobes
+/// with the same normal, tangent and roughness share those terms. The formulas are MaterialX's and so are the numbers.
+const char *const LEAN_LOBES = R"(struct MxrGgx { float dg; vec2 ab; float e; };
+// D G / (4 N.V) of GGX and the pair that gives the albedo of its roughness: F0 * ab.x + F90 * ab.y.
+MxrGgx mxr_ggx_rest(float D, float avg, float nv, float nl) {
+  MxrGgx g; g.dg = D * mx_ggx_smith_G2(nl, nv, avg) / (4.0 * nv);
+  g.ab = mx_ggx_dir_albedo(nv, avg, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)).xy;
+  float ess = g.ab.x + g.ab.y; g.e = (1.0 - ess) / ess; return g;
+}
+MxrGgx mxr_ggx_iso(vec3 N, vec2 roughness, vec3 h, float nv, float nl) {
+  float a = clamp(roughness.x, M_FLOAT_EPS, 1.0), nh = dot(N, h); vec3 c = h - N * nh;
+  float d = dot(c, c) / (a * a) + nh * nh;
+  return mxr_ggx_rest(1.0 / (M_PI * a * a * d * d), a, nv, nl);
+}
+MxrGgx mxr_ggx(vec3 N, vec3 X, vec2 roughness, vec3 h, float nv, float nl) {
+  vec2 a = clamp(roughness, M_FLOAT_EPS, 1.0);
+  X = normalize(X - dot(X, N) * N);
+  return mxr_ggx_rest(mx_ggx_NDF(vec3(dot(h, X), dot(h, cross(N, X)), dot(h, N)), a), mx_average_alpha(a), nv, nl);
+}
+// `F` is the Fresnel term of each lobe for this light: the caller works it out, with a thin film only where there is one.
+void mxr_schlick(MxrGgx g, vec3 F, float weight, vec3 color0, vec3 color90, inout BSDF bsdf) {
+  vec3 comp = 1.0 + F * g.e;
+  bsdf.throughput = vec3(1.0 - dot((max(color0, 0.0) * g.ab.x + max(color90, 0.0) * g.ab.y) * comp, vec3(1.0 / 3.0)) * weight);
+  bsdf.response = g.dg * F * comp * weight;
+}
+void mxr_dielectric(MxrGgx g, vec3 F, float weight, vec3 tint, float ior, inout BSDF bsdf) {
+  vec3 comp = 1.0 + F * g.e;
+  bsdf.throughput = 1.0 - (mx_ior_to_f0(ior) * g.ab.x + g.ab.y) * comp * weight;
+  bsdf.response = g.dg * F * comp * max(tint, 0.0) * weight;
+}
+void mxr_conductor(MxrGgx g, vec3 F, float weight, inout BSDF bsdf) {
+  bsdf.response = g.dg * F * (1.0 + F * g.e) * weight;
+}
+void mxr_oren_nayar(float nv, float nl, float lv, float weight, vec3 color, float roughness, bool energy_compensation, inout BSDF bsdf) {
+  vec3 diffuse = energy_compensation ? mx_oren_nayar_compensated_diffuse(nv, nl, lv, roughness, color) : mx_oren_nayar_diffuse(nv, nl, lv, roughness) * color;
+  bsdf.response = diffuse * weight * nl * M_PI_INV;
+}
+
+)";
+
 /// A surface node as MaterialX writes it runs its whole graph for every light: the nodes that prepare its inputs, then every
 /// BSDF in it, then the emission. A path tracer asks for one light at a time, at several places for each hit, and most of
 /// that work is the same each time. This cuts the function `name`, found in `code`, in two:
-///   <name>_prepara(...)   once per hit: the inputs, the emission and the opacity, and which BSDFs can reach the result
-///                         (one behind a mix of zero cannot);
-///   <name>_responde(L, V) for one light: the BSDFs that can reach the result, with MaterialX's own functions, combined as
-///                         the graph says.
+///   <name>_prepara(...)   once per hit: the inputs, the emission and the opacity, which BSDFs count (one behind a mix of
+///                         zero, or with no weight, does not), the frame of the hit (g_mtlx_B), made on the normal most
+///                         of the BSDFs have, and the few values the BSDFs read, with every direction in that frame;
+///   <name>_responde(o, i) for one light, in that frame: the BSDFs that count, combined as the graph says. The four kinds
+///                         standard surfaces are made of have a version here (LEAN_LOBES); the rest are MaterialX's own.
 /// The result is the same number as before. False, with `code` as it was, for a function that is not laid out that way.
-bool SplitAtLights(std::string &code, std::string const &name, std::map<std::string, std::vector<std::string>> const &signatures, std::string &split)
+/// `called` says that some program calls the function itself, so it has to stay. A comment ahead of the two says which kinds of BSDF the function has, for the checks.
+bool SplitAtLights(std::string &code, std::string const &name, std::map<std::string, std::vector<std::string>> const &signatures, bool called,
+                   std::string &split)
 {
     const size_t at = code.find("\nvoid " + name + "(");
     if (at == std::string::npos) {
@@ -852,10 +896,30 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         const size_t a = line.find('('), b = line.rfind(')');
         return a == std::string::npos || b == std::string::npos || b < a ? std::string() : line.substr(a + 1, b - a - 1);
     };
-    // ClosureData(kind, L, V, N, P, occlusion)
+    // ClosureData(kind, L, V, N, P, occlusion), with an occlusion that is 1 and stays 1.
     const std::vector<std::string> made = Arguments(inside(lines[closure].substr(lines[closure].find('=') + 1)));
-    if (made.size() != 6 || made[1] != "L" || made[2] != "V") {
+    if (made.size() != 6 || made[0] != "CLOSURE_TYPE_REFLECTION" || made[1] != "L" || made[2] != "V" || made[5] != "occlusion") {
         return false;
+    }
+    std::set<std::string> isotropic;        // roughness pairs made with no anisotropy
+    {
+        bool one = false;
+        for (size_t i = 0; i < closure; ++i) {
+            const std::string line = Strip(lines[i]);
+            if (line == "float occlusion = 1.0;") {
+                one = true;
+            } else if (StartsWith(line, "occlusion ") || StartsWith(line, "occlusion=")) {
+                return false;
+            } else if (i < loop && StartsWith(line, "mx_roughness_anisotropy(")) {
+                const std::vector<std::string> a = Arguments(inside(line));
+                if (a.size() == 3 && IsLiteral(a[1]) && std::atof(a[1].c_str()) == 0.0) {
+                    isotropic.insert(a[2]);
+                }
+            }
+        }
+        if (!one) {
+            return false;
+        }
     }
     std::string result;
     {
@@ -867,11 +931,58 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         result = line.substr(times + 3, tail - times - 3);
     }
     const std::string g = "g_" + name + "_";
-    std::vector<std::string> globals = {"vec3 " + g + "N, " + g + "P; float " + g + "occ, " + g + "op; uint " + g + "act;"};
-    std::vector<std::string> keep = {"    " + g + "N = " + made[3] + "; " + g + "P = " + made[4] + "; " + g + "occ = " + made[5] + ";"};
+    std::vector<std::string> globals = {"float " + g + "op; uint " + g + "act;"}, keep;
+    std::map<std::string, std::string> kept;      // type and expression -> the global that keeps it
+    auto capture = [&](std::string const &type, std::string const &expression) {
+        if (IsLiteral(expression)) {
+            return expression;
+        }
+        const std::string key = type + " " + expression;
+        auto found = kept.find(key);
+        if (found != kept.end()) {
+            return found->second;
+        }
+        const std::string global = g + std::to_string(kept.size());
+        globals.push_back(type + " " + global + ";");
+        keep.push_back("    " + global + " = " + expression + ";");
+        kept[key] = global;
+        return global;
+    };
+    // The normal most of the BSDFs have: the frame of the hit is made on it, so in that frame it is a constant.
+    std::string mainNormal;
+    {
+        std::map<std::string, int> uses;
+        int most = 0;
+        for (size_t i = closure + 1; i < sum; ++i) {
+            const std::string line = Strip(lines[i]);
+            const size_t paren = line.find('(');
+            auto signature = signatures.find(line.substr(0, std::min(paren, line.size())));
+            const std::vector<std::string> arguments = Arguments(inside(line));
+            if (paren == std::string::npos || signature == signatures.end() || signature->second.size() != arguments.size()) {
+                continue;
+            }
+            for (size_t j = 1; j + 1 < arguments.size(); ++j) {
+                const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
+                if (parameter.size() >= 2 && parameter.back() == "N" && !IsLiteral(arguments[j]) && ++uses[arguments[j]] > most) {
+                    most = uses[arguments[j]];
+                    mainNormal = arguments[j];
+                }
+            }
+        }
+        if (mainNormal.empty()) {
+            return false;
+        }
+    }
+    const std::string up = "vec3(0.0, 0.0, 1.0)";
+    auto direction = [&](std::string const &expression) {
+        return expression == mainNormal ? up : capture("vec3", "(" + expression + ") * g_mtlx_B");
+    };
     std::vector<std::string> respond, reach;      // reach: in the order of the graph; it is written out backwards
-    std::vector<std::string> declared, leaves;
-    size_t kept = 0;
+    std::vector<std::string> declared, active;    // active: for each leaf, when it counts
+    std::vector<std::string> normals;             // the normals of the lean leaves, as kept
+    std::vector<std::pair<std::string, unsigned>> groups;   // GGX terms: how to make each, and the leaves that use it
+    std::set<std::string> lean, own;
+    bool closureNormal = false;
     for (size_t i = closure + 1; i < sum; ++i) {
         const std::string line = Strip(lines[i]);
         if (line.empty() || StartsWith(line, "//")) {
@@ -887,56 +998,162 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             return false;
         }
         const std::string function = line.substr(0, paren);
-        std::vector<std::string> arguments = Arguments(inside(line));
+        const std::vector<std::string> arguments = Arguments(inside(line));
         auto signature = signatures.find(function);
         if (signature == signatures.end() || signature->second.size() != arguments.size() || arguments.size() < 2 ||
             arguments[0] != "closureData" || declared.empty() || arguments.back() != declared.back()) {
             return false;
         }
+        const std::string out = arguments.back();
         std::vector<std::string> inputs;       // the BSDFs this one is made of
+        std::map<std::string, std::string> named, types;       // the other arguments, by the name of their parameter
         for (size_t j = 1; j + 1 < arguments.size(); ++j) {
             if (std::find(declared.begin(), declared.end(), arguments[j]) != declared.end()) {
                 inputs.push_back(arguments[j]);
-            }
-        }
-        for (size_t j = 1; j + 1 < arguments.size(); ++j) {
-            if (std::find(declared.begin(), declared.end(), arguments[j]) != declared.end()) {
-                continue;
-            }
-            if (IsLiteral(arguments[j])) {
                 continue;
             }
             const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
             if (parameter.size() < 2 || !PLAIN.count(parameter[parameter.size() - 2])) {
                 return false;
             }
-            const std::string global = g + std::to_string(kept++);
-            globals.push_back(parameter[parameter.size() - 2] + " " + global + ";");
-            keep.push_back("    " + global + " = " + arguments[j] + ";");
-            arguments[j] = global;
+            named[parameter.back()] = arguments[j];
+            types[parameter.back()] = parameter[parameter.size() - 2];
         }
-        const std::string call = function + "(" + Join(arguments, ", ") + ");", out = "mxl_" + arguments.back();
-        if (inputs.empty()) {
-            respond.push_back("    if ((" + g + "act & " + std::to_string(1u << leaves.size()) + "u) != 0u) " + call);
-            leaves.push_back(out);
-            if (leaves.size() > 30) {
-                return false;
+        if (!inputs.empty()) {      // a mix, a layer, a product
+            std::vector<std::string> call = {"cd"};
+            for (size_t j = 1; j + 1 < arguments.size(); ++j) {
+                const bool input = std::find(inputs.begin(), inputs.end(), arguments[j]) != inputs.end();
+                const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
+                call.push_back(input ? arguments[j] : capture(parameter[parameter.size() - 2], arguments[j]));
             }
-        } else {
-            respond.push_back("    " + call);
+            call.push_back(out);
+            respond.push_back("    " + function + "(" + Join(call, ", ") + ");");
             if (function == "mx_mix_bsdf" && arguments.size() == 5 && inputs.size() == 2) {     // (closure, fg, bg, mix, out)
-                reach.push_back("    if (" + out + ") { mxl_" + arguments[1] + " = mxl_" + arguments[1] + " || " + arguments[3] + " != 0.0; mxl_" +
-                                arguments[2] + " = mxl_" + arguments[2] + " || " + arguments[3] + " != 1.0; }");
+                reach.push_back("    if (mxl_" + out + ") { mxl_" + arguments[1] + " = mxl_" + arguments[1] + " || (" + arguments[3] +
+                                ") != 0.0; mxl_" + arguments[2] + " = mxl_" + arguments[2] + " || (" + arguments[3] + ") != 1.0; }");
             } else {
                 std::string all;
                 for (std::string const &input : inputs) {
                     all += " mxl_" + input + " = true;";
                 }
-                reach.push_back("    if (" + out + ") {" + all + " }");
+                reach.push_back("    if (mxl_" + out + ") {" + all + " }");
             }
+            continue;
         }
+        if (active.size() >= 30) {
+            return false;
+        }
+        const std::string bit = std::to_string(1u << active.size()) + "u", when = "    if ((act & " + bit + ") != 0u) ";
+        auto has = [&](std::initializer_list<const char *> names) {
+            for (const char *n : names) {
+                if (!named.count(n)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        auto kept_ = [&](const char *n) { return capture(types[n], named[n]); };
+        // The normal of a lean leaf, turned to the viewer as MaterialX does, and its cosines.
+        auto normal = [&]() {
+            const std::string n = direction(named["N"]);
+            size_t k = std::find(normals.begin(), normals.end(), n) - normals.begin();
+            if (k == normals.size()) {
+                normals.push_back(n);
+            }
+            return std::to_string(k);
+        };
+        // A roughness made with no anisotropy, or a constant with both numbers the same.
+        auto round = [&]() {
+            const std::string r = named["roughness"];
+            if (isotropic.count(r)) {
+                return true;
+            }
+            const std::vector<std::string> pair = IsLiteral(r) && StartsWith(r, "vec2(") ? Arguments(r.substr(5, r.size() - 6)) : std::vector<std::string>();
+            return pair.size() == 1 || (pair.size() == 2 && std::atof(pair[0].c_str()) == std::atof(pair[1].c_str()));
+        };
+        auto ggx = [&]() {
+            const std::string k = normal(), r = kept_("roughness");
+            const std::string make = round()
+                                         ? "mxr_ggx_iso(n" + k + ", " + r + ", h, nv" + k + ", nl" + k + ")"
+                                         : "mxr_ggx(n" + k + ", " + direction(named["X"]) + ", " + r + ", h, nv" + k + ", nl" + k + ")";
+            size_t m = 0;
+            while (m < groups.size() && groups[m].first != make) {
+                ++m;
+            }
+            if (m == groups.size()) {
+                groups.push_back({make, 0u});
+            }
+            groups[m].second |= 1u << active.size();
+            return "gg" + std::to_string(m);
+        };
+        const bool microfacet = has({"weight", "roughness", "thinfilm_thickness", "thinfilm_ior", "N", "X", "distribution"}) &&
+                                types["roughness"] == "vec2" && named["distribution"] == "0";
+        std::string counts = "(" + (named.count("weight") ? named["weight"] : std::string("1.0")) + ") >= M_FLOAT_EPS";
+        // A lobe that only refracts, or with a weight of zero, gives nothing here whatever the hit: MaterialX returns at once.
+        const bool never = (named.count("weight") && IsLiteral(named["weight"]) && std::atof(named["weight"].c_str()) < 1e-8) ||
+                           ((function == "mx_generalized_schlick_bsdf" || function == "mx_dielectric_bsdf") && named.count("scatter_mode") &&
+                            named["scatter_mode"] == "1");
+        // The Fresnel term: MaterialX's function for the model, or the one that looks for a thin film when there may be one.
+        const bool bare = microfacet && IsLiteral(named["thinfilm_thickness"]) && std::atof(named["thinfilm_thickness"].c_str()) <= 0.0;
+        auto fresnel = [&](std::string const &plain, std::string const &made) {
+            if (bare) {
+                return plain;
+            }
+            lean.insert("film");
+            return "mx_compute_fresnel(vh, " + made + ", " + kept_("thinfilm_thickness") + ", " + kept_("thinfilm_ior") + "))";
+        };
+        if (never) {
+            const bool opaque = function == "mx_conductor_bsdf" || function == "mx_oren_nayar_diffuse_bsdf" || function == "mx_burley_diffuse_bsdf" ||
+                                function == "mx_translucent_bsdf" || function == "mx_subsurface_bsdf";
+            if (function != "mx_generalized_schlick_bsdf" && function != "mx_dielectric_bsdf" && function != "mx_sheen_bsdf" && !opaque) {
+                return false;       // what it leaves in its result is not known here
+            }
+            if (opaque) {
+                respond.back() = "    BSDF " + out + " = BSDF(vec3(0.0), vec3(0.0));";
+            }
+            counts = "false";
+            lean.insert("never");
+        } else if (function == "mx_generalized_schlick_bsdf" && microfacet && has({"color0", "color82", "color90", "exponent", "scatter_mode"})) {
+            counts += " && (" + named["scatter_mode"] + ") != 1";
+            const std::string made = "mx_init_fresnel_schlick(max(" + kept_("color0") + ", 0.0), max(" + kept_("color82") + ", 0.0), max(" +
+                                     kept_("color90") + ", 0.0), " + kept_("exponent");
+            respond.push_back(when + "mxr_schlick(" + ggx() + ", " + fresnel("mx_fresnel_hoffman_schlick(vh, " + made + ", 0.0, 1.5))", made) + ", " +
+                              kept_("weight") + ", " + kept_("color0") + ", " + kept_("color90") + ", " + out + ");");
+            lean.insert(round() ? "schlick" : "schlick-x");
+        } else if (function == "mx_dielectric_bsdf" && microfacet && has({"tint", "ior", "scatter_mode"})) {
+            counts += " && (" + named["scatter_mode"] + ") != 1";
+            respond.push_back(when + "mxr_dielectric(" + ggx() + ", " +
+                              fresnel("vec3(mx_fresnel_dielectric(vh, " + kept_("ior") + "))", "mx_init_fresnel_dielectric(" + kept_("ior")) + ", " +
+                              kept_("weight") + ", " + kept_("tint") + ", " + kept_("ior") + ", " + out + ");");
+            lean.insert(round() ? "dielectric" : "dielectric-x");
+        } else if (function == "mx_conductor_bsdf" && microfacet && has({"ior_n", "ior_k"})) {
+            respond.back() = "    BSDF " + out + " = BSDF(vec3(0.0), vec3(0.0));";      // it lets nothing through, whatever its weight
+            const std::string nk = kept_("ior_n") + ", " + kept_("ior_k");
+            respond.push_back(when + "mxr_conductor(" + ggx() + ", " +
+                              fresnel("mx_fresnel_conductor(vh, " + nk + ")", "mx_init_fresnel_conductor(" + nk) + ", " + kept_("weight") + ", " + out + ");");
+            lean.insert(round() ? "conductor" : "conductor-x");
+        } else if (function == "mx_oren_nayar_diffuse_bsdf" && has({"weight", "color", "roughness", "N", "energy_compensation"})) {
+            const std::string k = normal();
+            respond.back() = "    BSDF " + out + " = BSDF(vec3(0.0), vec3(0.0));";
+            respond.push_back(when + "mxr_oren_nayar(nv" + k + ", nl" + k + ", lv, " + kept_("weight") + ", " + kept_("color") + ", " +
+                              kept_("roughness") + ", " + kept_("energy_compensation") + ", " + out + ");");
+            lean.insert("oren_nayar");
+        } else {        // MaterialX's own function, with its directions in the frame of the hit; it looks at its weight itself
+            std::vector<std::string> call = {"cd"};
+            for (size_t j = 1; j + 1 < arguments.size(); ++j) {
+                const std::vector<std::string> parameter = SplitSpace(signature->second[j]);
+                const std::string type = parameter[parameter.size() - 2], n = parameter.back();
+                call.push_back(type == "vec3" && (n == "N" || n == "X") ? direction(arguments[j]) : capture(type, arguments[j]));
+            }
+            call.push_back(out);
+            respond.push_back(when + function + "(" + Join(call, ", ") + ");");
+            counts = "true";
+            closureNormal = true;
+            own.insert(function);
+        }
+        active.push_back("(mxl_" + out + " && " + counts + " ? " + bit + " : 0u)");
     }
-    if (leaves.empty() || std::find(declared.begin(), declared.end(), result) == declared.end()) {
+    if (active.empty() || std::find(declared.begin(), declared.end(), result) == declared.end()) {
         return false;
     }
     // What the surface does to its colour after the lights: <surface>.color *= <opacity>;
@@ -948,30 +1165,44 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             opacity = line.substr(times + 10, line.size() - times - 11);
         }
     }
-    std::vector<std::string> text = globals;
+    const std::string closureN = closureNormal ? direction(made[3]) : up;
+    std::vector<std::string> text = {"// " + name + ": lean " + (lean.empty() ? std::string("none") : Join(std::vector<std::string>(lean.begin(), lean.end()), " ")) + "; own " +
+                                     (own.empty() ? std::string("none") : Join(std::vector<std::string>(own.begin(), own.end()), " "))};
+    text.insert(text.end(), globals.begin(), globals.end());
     text.push_back("void " + name + "_prepara(" + parameters + ")");
     text.push_back("{");
     text.insert(text.end(), lines.begin(), lines.begin() + std::min(loop, lines.size()));
+    text.push_back("    g_mtlx_B = mx_retina_frame(mx_forward_facing_normal(normalize(" + mainNormal + "), V));");
     text.insert(text.end(), keep.begin(), keep.end());
     text.push_back("    " + g + "op = " + opacity + ";");
     for (std::string const &name : declared) {
         text.push_back("    bool mxl_" + name + " = " + (name == result ? "true" : "false") + ";");
     }
     text.insert(text.end(), reach.rbegin(), reach.rend());
-    std::string bits = "0u";
-    for (size_t k = 0; k < leaves.size(); ++k) {
-        bits += " | (" + leaves[k] + " ? " + std::to_string(1u << k) + "u : 0u)";
-    }
-    text.push_back("    " + g + "act = " + bits + ";");
+    text.push_back("    " + g + "act = " + Join(active, " | ") + ";");
     text.insert(text.end(), lines.begin() + end + 1, lines.end());
     text.push_back("}");
-    text.push_back("vec3 " + name + "_responde(vec3 L, vec3 V)");
+    text.push_back("vec3 " + name + "_responde(vec3 o, vec3 i)");
     text.push_back("{");
-    text.push_back("    ClosureData closureData = ClosureData(" + made[0] + ", L, V, " + g + "N, " + g + "P, " + g + "occ);");
+    text.push_back("    vec3 h = normalize(o + i); float vh = clamp(dot(o, h), M_FLOAT_EPS, 1.0), lv = clamp(dot(i, o), M_FLOAT_EPS, 1.0);");
+    text.push_back("    uint act = " + g + "act;");
+    text.push_back("    ClosureData cd = ClosureData(CLOSURE_TYPE_REFLECTION, i, o, " + closureN + ", vec3(0.0), 1.0);");
+    for (size_t k = 0; k < normals.size(); ++k) {
+        const std::string n = std::to_string(k);
+        // mtlx_evalua has seen that the view is above the main normal; another normal is turned to it as MaterialX does.
+        text.push_back((normals[k] == up ? "    const vec3 n" + n + " = " + up + ";" : "    vec3 n" + n + " = mx_forward_facing_normal(" + normals[k] + ", o);") +
+                       " float nv" + n + " = clamp(dot(n" + n + ", o), M_FLOAT_EPS, 1.0), nl" + n + " = clamp(dot(n" + n + ", i), M_FLOAT_EPS, 1.0);");
+    }
+    for (size_t m = 0; m < groups.size(); ++m) {
+        const std::string n = std::to_string(m);
+        text.push_back("    MxrGgx gg" + n + "; if ((act & " + std::to_string(groups[m].second) + "u) != 0u) gg" + n + " = " + groups[m].first + ";");
+    }
     text.insert(text.end(), respond.begin(), respond.end());
     text.push_back("    return " + result + ".response * " + g + "op;");
     text.push_back("}");
-    code = code.substr(0, at + 1) + code.substr(last + 1);
+    if (!called) {      // a program that has the node inside a larger graph still calls it whole
+        code = code.substr(0, at + 1) + code.substr(last + 1);
+    }
     split += Join(text, "\n") + "\n\n";
     return true;
 }
@@ -1340,6 +1571,8 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         "// Object to world of the instance that was hit, for the nodes that change space.",
         "mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;",
         "vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g; vec3 g_mtlx_P;",
+        "// The engine's frame on a normal, under a name no input of a surface can hide (standard_surface has one called base).",
+        "mat3 mx_retina_frame(vec3 n) { return base(n); }",
         vertexData,
         "MxVd vd;",
         "// Texels as stored, filtered at the base level; the colour transform is MaterialX code that runs after, as in the reference.",
@@ -1489,10 +1722,24 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     std::string split;
     if (options.lobes) {
         for (Kind &kind : types) {
-            kind.lights = kind.node && SplitAtLights(common, kind.function, signatures, split);
+            if (!kind.node) {
+                continue;
+            }
+            const std::string call = kind.function + "(";
+            bool called = false;
+            for (std::string const &body : bodies) {
+                called = called || body.find(call) != std::string::npos;
+            }
+            size_t uses = 0;
+            for (size_t i = common.find(call); i != std::string::npos; i = common.find(call, i + 1)) {
+                ++uses;
+            }
+            kind.lights = SplitAtLights(common, kind.function, signatures, called || uses > 1, split);
         }
     }
-    common += "\n\n" + split;
+    const bool lean = std::any_of(types.begin(), types.end(), [](Kind const &kind) { return kind.lights; });
+    const bool exact = std::any_of(types.begin(), types.end(), [](Kind const &kind) { return !kind.lights; });
+    common += "\n\n" + (lean ? LEAN_LOBES + split : split);
     text[commonAt] = common;
     for (std::string const &f : nodeOrder) {
         std::string fields;
@@ -1535,16 +1782,21 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         }
     }
     text.insert(text.end(), {"  }", "  u_numActiveLightSources = 0; return mtlx_surface(t);", "}"});
-    text.push_back("// The response to one light of radiance 1 from `L`, seen from `V`: both in the world, and the cosine is in it.");
-    text.push_back("vec3 mtlx_responde(uint t, vec3 L, vec3 V) {");
+    text.push_back("// The response to one light of radiance 1, with its cosine, for a view `o` and a light `i` in the frame of the hit.");
+    text.push_back("vec3 mtlx_responde(uint t, vec3 o, vec3 i) {");
     text.push_back("  switch (t) {");
     for (size_t j = 0; j < types.size(); ++j) {
         if (types[j].lights) {
-            text.push_back("    case " + std::to_string(j) + "u: return " + types[j].function + "_responde(L, V);");
+            text.push_back("    case " + std::to_string(j) + "u: return " + types[j].function + "_responde(o, i);");
         }
     }
-    text.insert(text.end(), {"  }", "  g_mtlx_L = L; u_viewPosition = g_mtlx_P + V; u_numActiveLightSources = 1;",
-                             "  return mtlx_surface(t) - g_mtlx_emision;", "}"});
+    text.push_back("  }");
+    if (exact) {        // a surface that was not cut: the whole of it, with one light, less what it emits
+        text.insert(text.end(), {"  g_mtlx_L = g_mtlx_B * i; u_viewPosition = g_mtlx_P + g_mtlx_B * o; u_numActiveLightSources = 1;",
+                                 "  return mtlx_surface(t) - g_mtlx_emision;", "}"});
+    } else {
+        text.insert(text.end(), {"  return vec3(0.);", "}"});
+    }
     text.push_back("// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.");
     text.push_back("void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {");
     {
@@ -1581,11 +1833,12 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
                              "  }",
                              "  g_mtlx_g = g; g_mtlx_P = g.p; g_mtlx_B = base(s.n); u_viewPosition = g.p - d;",
                              "  g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
+                             "  s.n = g_mtlx_B[2];    // a surface cut at its lights makes the frame on its own normal",
                              "}",
                              "// Response times cosine for a view `o` and a light `i` in the frame of the shading normal (z).",
                              "vec3 mtlx_evalua(vec3 o, vec3 i) {",
                              "  if (i.z <= 0. || o.z <= 0.) return vec3(0.);",
-                             "  return max(mtlx_responde(g_mtlx_prog - 1u, g_mtlx_B * i, g_mtlx_B * o), vec3(0.));",
+                             "  return max(mtlx_responde(g_mtlx_prog - 1u, o, i), vec3(0.));",
                              "}",
                              ""});
     {

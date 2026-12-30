@@ -36,7 +36,7 @@ for r in json.load(open(progs)):
         p = subprocess.run(args, capture_output=True, text=True, env=env, timeout=int(os.environ.get("BULK_TIMEOUT", "600")))
         if p.returncode: row['status'] = 'render failed'; row['why'] = (p.stderr or p.stdout)[-200:]; continue
         t = np.fromfile(args[2], dtype=np.float32).reshape(size, size, 3).astype(np.float64)[2:-2, 2:-2]
-        os.remove(args[2])
+        if not os.environ.get('BULK_KEEP'): os.remove(args[2])   # BULK_KEEP: leave Retina's pictures, to compare two runs
         if key in expect:   # the answer the specification gives, where MaterialX's own renderer is not the authority
             d = np.abs(t - np.array(expect[key]['value'], dtype=np.float64)); row['by'] = 'specification: ' + expect[key]['why']
             row['max'] = float(d.max()); row['mean'] = float(d.mean()); row['status'] = 'match' if d.max() < .005 else 'differs'; continue

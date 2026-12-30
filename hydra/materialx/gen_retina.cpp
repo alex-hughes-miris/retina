@@ -3,7 +3,7 @@
 // MATERIALX_ROOT names the folder that holds MaterialX's libraries/ (default: the one MaterialX finds for itself);
 // MX_BAKE (any value) writes the documents' values into the code, MX_KEEP lists blocks of a surface to keep
 // (environment, transmission), MX_UV names the geometric properties that are texture coordinates,
-// MX_DISTANCE_UNIT is the scene's unit and MX_LOBES=1 cuts each surface at its light loop.
+// MX_DISTANCE_UNIT is the scene's unit and MX_LOBES=0 leaves each surface whole, not cut at its light loop.
 #include "../hdRetina/mtlxGenerator.h"
 
 #include <MaterialXFormat/Util.h>
@@ -63,7 +63,7 @@ int main(int argc, char **argv)
     const std::string root = Env("MATERIALX_ROOT");
     options.search = !root.empty() && std::filesystem::is_directory(root) ? MaterialX::FileSearchPath(root) : MaterialX::getDefaultDataSearchPath();
     options.bake = !Env("MX_BAKE").empty();
-    options.lobes = Env("MX_LOBES") == "1";
+    options.lobes = Env("MX_LOBES", "1") != "0";
     options.keep = Split(Env("MX_KEEP"), ',');
     options.uvNames = Split(Env("MX_UV", "st"), ',');
     options.distanceUnit = Env("MX_DISTANCE_UNIT", "meter");
