@@ -50,6 +50,8 @@ int main(int argc, char **argv) {
     m[RETINA_MATERIAL_METALLIC] = 1.f;  // the albedo plane of a metal is its base colour and nothing else
     m[RETINA_MATERIAL_METAL_ROUGHNESS_MAP] = (float)image;  // the slot whose texels stay as stored
     m[RETINA_MATERIAL_PROGRAM] = (float)program;
+    // MX_OPACITY: programs.json says the program has an opacity ("opacity": true), so the engine has to ask it at each crossing.
+    if (getenv("MX_OPACITY")) m[RETINA_MATERIAL_ALPHA_MODE] = (float)RETINA_ALPHA_BLEND;
     uint32_t mat = 0;
     check(retina_add_material(engine, m, RETINA_MATERIAL_FLOATS, &mat), "add_material");
     // MX_INPUTS_FIRST: other values of the same inputs, given before the engine opens; the real ones then replace them

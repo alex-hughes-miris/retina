@@ -153,7 +153,15 @@ Known difference: a surface whose normal comes from an image (`brick_normal.jpg`
 0.012 off the reference on a diffuse surface, and far more under a sharp anisotropic highlight. The same normal
 given as a constant matches, so it is the image lookup: MaterialX's renderer filters images differently.
 
+Opacity. MaterialX's surface multiplies its colour by its opacity, for a rasterizer that blends. Here the opacity
+is taken out of the surface's code into a function of its own, made of only the lines the opacity comes from, and
+the engine asks it wherever a ray may cross the surface, a shadow ray included, as it asks its own materials for
+their alpha. A program whose opacity inputs are not all as their node leaves them has `"opacity": true` in
+`programs.json`, and its material needs an alpha mode for the engine to ask (hdRetina sets it; `MX_OPACITY` in
+`mx_host.c`). `opacity.mtlx` has a constant, an image, the blend and mask modes of glTF PBR and OpenPBR's: from
+seven pairs of view and light all match MaterialX's renderer but the image one, which is close or 0.003 off as
+images are. UsdPreviewSurface is not among them: MaterialX defines its opacity as transmission.
+
 Not yet: refraction and subsurface (MaterialX's GLSL only approximates them; they have to go to Retina's
-own glass and subsurface), emission as a light source, opacity, vertex colours, second UV set, screen-space
-derivatives, displacement, the layers Retina samples with following the network (they are a plain surface now,
-which is correct and noisier than it need be), and the generator inside the delegate.
+own glass and subsurface), emission as a light source, vertex colours, second UV set, screen-space
+derivatives and displacement.

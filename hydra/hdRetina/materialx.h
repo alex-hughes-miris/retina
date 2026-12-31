@@ -29,6 +29,8 @@ struct HdRetinaMtlxProgram {
     std::vector<std::string> images;
     /// Its surface has a coat for the engine to sample, which the engine only does in a scene with a coated material.
     bool coat = false;
+    /// The engine must ask the program how opaque each point is.
+    bool opacity = false;
 };
 
 /// The shaders made for the MaterialX networks of one scene.

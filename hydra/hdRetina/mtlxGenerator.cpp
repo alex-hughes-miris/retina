@@ -841,6 +841,118 @@ void mxr_oren_nayar(float nv, float nl, float lv, float weight, vec3 color, floa
 
 )";
 
+/// A surface node as MaterialX writes it multiplies its colour by its opacity, which suits a rasterizer that blends. A
+/// path tracer decides at each surface it crosses whether the ray stops there, before it shades anything. This takes the
+/// opacity out of the function `name`, found in `code`: `float <name>_opacidad(<the same parameters>)` is added to `split`
+/// with only the lines the opacity is made from, and the function itself is left with an opacity of one. `needs` gets the
+/// parameters the opacity depends on. False, and nothing changed, when the function has no opacity or it is the constant one.
+bool CutOpacity(std::string &code, std::string const &name, std::string &split, std::set<std::string> &needs)
+{
+    const size_t at = code.find("\nvoid " + name + "(");
+    if (at == std::string::npos) {
+        return false;
+    }
+    const size_t open = code.find('(', at), close = code.find(')', open), first = code.find('{', close);
+    if (close == std::string::npos || first == std::string::npos) {
+        return false;
+    }
+    const std::string mark = "float surfaceOpacity = ";
+    size_t stop = first;
+    for (int depth = 0; stop < code.size(); ++stop) {
+        if (code[stop] == '{') {
+            ++depth;
+        } else if (code[stop] == '}' && --depth == 0) {
+            break;
+        }
+    }
+    const size_t made = code.find(mark, first);
+    if (made == std::string::npos || stop >= code.size() || made > stop) {
+        return false;
+    }
+    const size_t semi = code.find(';', made);
+    const std::string value = code.substr(made + mark.size(), semi - made - mark.size());
+    if (IsLiteral(value)) {
+        return false;
+    }
+    auto words = [](std::string const &text) {
+        std::set<std::string> found;
+        for (size_t i = 0; i < text.size();) {
+            if (IsWord(text[i]) && !std::isdigit(static_cast<unsigned char>(text[i])) && (i == 0 || (!IsWord(text[i - 1]) && text[i - 1] != '.'))) {
+                size_t j = i;
+                while (j < text.size() && IsWord(text[j])) {
+                    ++j;
+                }
+                found.insert(text.substr(i, j - i));
+                i = j;
+            } else {
+                ++i;
+            }
+        }
+        return found;
+    };
+    // Back from the opacity: a line of the function's own block that gives a value to something already needed is kept,
+    // and what it reads is needed in turn. A call counts as giving a value to each of its arguments.
+    const std::vector<std::string> lines = SplitChar(code.substr(first + 1, made - first - 1), '\n');
+    std::set<std::string> needed = words(value);
+    std::vector<std::string> kept;
+    int depth = 0;
+    std::vector<int> depths;
+    for (std::string const &line : lines) {
+        depths.push_back(depth);
+        for (char c : line) {
+            depth += c == '{' ? 1 : c == '}' ? -1 : 0;
+        }
+    }
+    for (size_t i = lines.size(); i-- > 0;) {
+        const std::string line = Strip(lines[i]);
+        if (depths[i] != 0 || line.empty() || line.back() != ';' || StartsWith(line, "//")) {
+            continue;
+        }
+        const size_t equals = line.find(" = "), paren = line.find('(');
+        std::set<std::string> gives;
+        if (equals != std::string::npos && (paren == std::string::npos || equals < paren)) {
+            const std::vector<std::string> left = SplitSpace(line.substr(0, equals));
+            if (!left.empty()) {
+                gives.insert(left.back().substr(0, left.back().find('[')));
+            }
+        } else if (paren != std::string::npos) {
+            gives = words(line.substr(paren));
+        } else {
+            const std::vector<std::string> left = SplitSpace(line.substr(0, line.size() - 1));     // a declaration
+            if (!left.empty()) {
+                gives.insert(left.back());
+            }
+        }
+        if (std::any_of(gives.begin(), gives.end(), [&](std::string const &w) { return needed.count(w) != 0; })) {
+            kept.push_back(lines[i]);
+            const std::set<std::string> more = words(line);
+            needed.insert(more.begin(), more.end());
+        }
+    }
+    std::vector<std::string> taken;      // what the function is given, without what it gives back
+    for (std::string const &parameter : Arguments(code.substr(open + 1, close - open - 1))) {
+        const std::vector<std::string> pair = SplitSpace(parameter);
+        if (pair.size() != 2) {
+            continue;
+        }
+        taken.push_back(parameter);
+        if (needed.count(pair.back())) {
+            needs.insert(pair.back());
+        }
+    }
+    const std::string parameters = Join(taken, ", ");
+    if (needs.empty()) {
+        return false;       // made of constants alone
+    }
+    std::vector<std::string> text = {"// " + name + ": how much of a ray stops at the surface", "float " + name + "_opacidad(" + parameters + ")", "{"};
+    text.insert(text.end(), kept.rbegin(), kept.rend());
+    text.push_back("    return clamp(" + value + ", 0.0, 1.0);");
+    text.push_back("}");
+    split += Join(text, "\n") + "\n\n";
+    code.replace(made + mark.size(), semi - made - mark.size(), "1.0");
+    return true;
+}
+
 /// A surface node as MaterialX writes it runs its whole graph for every light: the nodes that prepare its inputs, then every
 /// BSDF in it, then the emission. A path tracer asks for one light at a time, at several places for each hit, and most of
 /// that work is the same each time. This cuts the function `name`, found in `code`, in two:
@@ -1495,6 +1607,20 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
                     }
                     const std::string glsl = known->second;
                     std::vector<double> values;
+                    {
+                        // Is it the value its node has when the document gives none?
+                        const std::string path = u->getPath();
+                        const size_t slash = path.rfind('/');
+                        mx::ElementPtr owner = slash == std::string::npos ? nullptr : doc->getDescendant(path.substr(0, slash));
+                        mx::NodePtr node = owner ? owner->asA<mx::Node>() : nullptr;
+                        mx::NodeDefPtr def = node ? node->getNodeDef() : nullptr;
+                        mx::InputPtr standard = def ? def->getActiveInput(path.substr(slash + 1)) : nullptr;
+                        std::vector<double> mine, theirs;
+                        // One the document does not mention has no path.
+                        if (path.empty() || (standard && Numbers(glsl, u->getValue(), &mine) && Numbers(glsl, standard->getValue(), &theirs) && mine == theirs)) {
+                            program.standard.insert(u->getVariable());
+                        }
+                    }
                     if (options.bake || !Numbers(glsl, u->getValue(), &values)) {
                         // Baked in, or a string that only MaterialX's generator reads.
                         consts.push_back("  const " + glsl + " " + u->getVariable() + " = " + Literal(glsl, u->getValue()) + ";");
@@ -1805,6 +1931,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     std::vector<Kind> types;
     std::map<std::string, std::set<std::string>> zeros;      // per surface node: its parameters that are zero in every material
     std::map<size_t, size_t> typeOf, same;
+    std::map<size_t, std::vector<std::string>> givenOf;     // program -> what it passes to its surface node
     std::vector<std::string> nodeOrder;
     std::map<std::string, std::vector<std::vector<std::string>>> nodes;
     // Materials whose graphs differ only in the values of their inputs get the same code, and are compiled once.
@@ -1856,6 +1983,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
                                 typeOf[k] = t;
                             }
                         }
+                        givenOf[k] = Arguments(arguments);
                         if (options.fold) {
                             // The arguments that are an input left at zero in every material with this code.
                             const std::vector<std::string> given = Arguments(arguments);
@@ -1911,7 +2039,8 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         bodies[k] = body;
     }
     std::string split;
-    if (options.lobes) {
+    std::map<std::string, std::set<std::string>> opacityOf;      // surface node -> the parameters its opacity is made from
+    {
         for (Kind &kind : types) {
             if (!kind.node) {
                 continue;
@@ -1929,12 +2058,33 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
             for (std::string const &body : bodies) {
                 n += uses(body);
             }
+            std::set<std::string> opacityNeeds;
+            if (n == 1 && CutOpacity(common, kind.function, split, opacityNeeds)) {
+                opacityOf[kind.function] = opacityNeeds;
+            }
+            if (!options.lobes) {
+                continue;
+            }
             bool coated = false;
             kind.lights = SplitAtLights(common, kind.function, signatures, n > 1, zeros[kind.function], split, kind.frame, coated);
             for (Program &program : programs) {
                 program.coat = program.coat || (kind.lights && coated && options.hints && program.node == kind.function);
             }
             kind.frame = kind.frame && kind.lights;
+        }
+    }
+    // A material has an opacity for the engine to ask about unless everything its node makes it from was left alone.
+    for (size_t t = 0; t < programs.size(); ++t) {
+        auto twin = same.find(t);
+        const size_t owner = twin == same.end() ? t : twin->second;
+        auto needs = opacityOf.find(programs[owner].node);
+        auto given = givenOf.find(owner);
+        if (needs == opacityOf.end() || given == givenOf.end() || !programs[t].skipped.empty()) {
+            continue;
+        }
+        auto const &parameters = nodes[programs[owner].node];
+        for (size_t q = 0; q < parameters.size() && q < given->second.size(); ++q) {
+            programs[t].opacity = programs[t].opacity || (needs->second.count(parameters[q][1]) && !programs[t].standard.count(given->second[q]));
         }
     }
     const bool lean = std::any_of(types.begin(), types.end(), [](Kind const &kind) { return kind.lights; });
@@ -1997,8 +2147,8 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     } else {
         text.insert(text.end(), {"  return vec3(0.);", "}"});
     }
-    text.push_back("// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.");
-    text.push_back("void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {");
+    text.push_back("// What the programs read of a hit: its geometry, its transform, where the ray came from and the words of its material.");
+    text.push_back("void mtlx_golpe(Golpe g, vec3 d) {");
     {
         std::vector<std::string> fields;
         for (auto const &g : GEOMETRY) {
@@ -2014,6 +2164,55 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     text.push_back("  u_viewPosition = g.p - d;   // where the ray came from: a pattern that asks for the view direction gets the ray's");
     text.push_back("  uint mx_donde = floatBitsToUint(T_._fin.x); g_mx_dat = 0ul;");
     text.push_back("  if (mx_donde != 0u) { uint64_t tabla = T_.mats + uint64_t(mx_donde); uint sitio = MxDatos(tabla).d[g.mat]; if (sitio != 0u) g_mx_dat = tabla + 4ul * uint64_t(sitio); }");
+    text.push_back("}");
+    // The tracer asks this of a surface a ray may cross, also a shadow ray's, between the preparation of the hit being
+    // shaded and its lights. So what it changes on the way is put back.
+    text.push_back("// How much of a ray stops at this point of a surface, for a program whose programs.json says \"opacity\".");
+    text.push_back("float mtlx_opacidad(Golpe g, vec3 d, uint k) {");
+    {
+        std::vector<std::string> cases, keep = {"MxVd vd0 = vd; mat4 w0 = u_worldMatrix, w1 = u_worldInverseMatrix, w2 = u_worldTransposeMatrix, w3 = u_worldInverseTransposeMatrix;",
+                                                "vec3 v0 = u_viewPosition; uint64_t d0 = g_mx_dat;"},
+                                 back = {"vd = vd0; u_worldMatrix = w0; u_worldInverseMatrix = w1; u_worldTransposeMatrix = w2; u_worldInverseTransposeMatrix = w3;",
+                                         "u_viewPosition = v0; g_mx_dat = d0;"};
+        std::set<std::string> saved;
+        for (size_t k = 0; k < kinds.size(); ++k) {
+            auto twin = same.find(k);
+            const size_t owner = twin == same.end() ? k : twin->second;
+            if (!programs[k].opacity) {
+                continue;
+            }
+            const std::string f = programs[owner].node;
+            if (saved.insert(f).second) {
+                keep.push_back("MxA_" + f + " a_" + f + " = g_mxa_" + f + ";");
+                back.push_back("g_mxa_" + f + " = a_" + f + ";");
+            }
+            std::vector<std::string> fields;
+            for (auto const &q : nodes[f]) {
+                fields.push_back("g_mxa_" + f + "." + q[1]);
+            }
+            cases.push_back("    case " + std::to_string(k) + "u: if (!(" + (programs[k].reads ? "g_mx_dat == 0ul" : "false") + ")) { mtlx_p" + std::to_string(owner) +
+                            "(g); a = " + f + "_opacidad(" + Join(fields, ", ") + "); } break;");
+        }
+        if (cases.empty()) {
+            text.push_back("  return 1.;");
+        } else {
+            for (std::string const &line : keep) {
+                text.push_back("  " + line);
+            }
+            text.push_back("  mtlx_golpe(g, d); float a = 1.;");
+            text.push_back("  switch (k) {");
+            text.insert(text.end(), cases.begin(), cases.end());
+            text.push_back("  }");
+            for (std::string const &line : back) {
+                text.push_back("  " + line);
+            }
+            text.push_back("  return a;");
+        }
+    }
+    text.push_back("}");
+    text.push_back("// A pattern program gives the base colour. A surface program gives the emission here and its response in mtlx_evalua.");
+    text.push_back("void mtlx_superficie(inout Sup s, Golpe g, vec3 d, uint k) {");
+    text.push_back("  mtlx_golpe(g, d);");
     text.push_back("  uint t = 0u;");
     text.push_back("  switch (k) {");
     for (size_t k = 0; k < kinds.size(); ++k) {
@@ -2137,6 +2336,9 @@ std::string ProgramsJson(std::vector<Program> const &programs)
             }
             if (p.coat) {
                 out += ",\n  \"coat\": true";
+            }
+            if (p.opacity) {
+                out += ",\n  \"opacity\": true";
             }
             out += "\n";
         }

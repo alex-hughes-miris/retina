@@ -239,8 +239,22 @@ float alfa_vertices(Inst I, uvec3 t, vec2 b) {
 
 // Los rayos de sombra y del camino deciden sobre la misma cobertura. La normal y
 // los demás canales solo se necesitan cuando se ha confirmado el impacto.
+#ifdef MTLX
+float mtlx_opacidad(Golpe g, vec3 d, uint k);
+#endif
 float opacidad(rayQueryEXT q, Inst I, uint k, uint mat, Mat m) {
   if ((m.marcas & M_ALFA) == 0u) return 1.;
+#ifdef MTLX
+  // La opacidad de un programa de MaterialX la calcula el programa, con el punto entero: puede salir de cualquier dato suyo.
+  // detalle() anota el margen del choque que se está sombreando, y aquí se mira otro.
+  if (m.patron >= PROGRAMA_0) {
+    float margen = g_margen; vec3 d = rayQueryGetWorldRayDirectionEXT(q);
+    Golpe g = detalle(rayQueryGetIntersectionInstanceCustomIndexEXT(q, false), int(k), rayQueryGetIntersectionBarycentricsEXT(q, false),
+                      rayQueryGetIntersectionObjectToWorldEXT(q, false), rayQueryGetIntersectionWorldToObjectEXT(q, false), d);
+    g_margen = margen;
+    return recorta(mat, mtlx_opacidad(g, d, m.patron - PROGRAMA_0));
+  }
+#endif
   vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, false);
   uvec3 t = indices_de(I, k);
 #ifdef LUCES_BLENDER

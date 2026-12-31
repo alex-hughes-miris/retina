@@ -70,11 +70,9 @@ struct Golpe {
 void prepara_textura(inout Golpe g, vec3 d);
 
 vec3 color_de(float u) { uint c = uint(u); vec3 x = vec3(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u) / 255.; return x * x; }
-Golpe detalle(rayQueryEXT q) {
+// `d` es la dirección del rayo. Sirve igual para un choque confirmado que para uno que aún se está decidiendo.
+Golpe detalle(int i, int k, vec2 b, mat4x3 M, mat4x3 W, vec3 d) {
   Golpe g;
-  int i = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true), k = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
-  vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, true);
-  mat4x3 M = rayQueryGetIntersectionObjectToWorldEXT(q, true), W = rayQueryGetIntersectionWorldToObjectEXT(q, true);
   Inst I = Insts(T_.insts).d[i];
   Uints ix = Uints(I.indices);
   uvec3 t = uvec3(ix.d[3 * k], ix.d[3 * k + 1], ix.d[3 * k + 2]);
@@ -125,7 +123,12 @@ Golpe detalle(rayQueryEXT q) {
     g.dt1 = h - a; g.dt2 = c - a;
     // I.verts ya incluye huesos y expresiones. La tangente debe seguir el doblez.
     g.e1 = mat3(M) * (B.p - A.p); g.e2 = mat3(M) * (C.p - A.p);
-    prepara_textura(g, rayQueryGetWorldRayDirectionEXT(q));
+    prepara_textura(g, d);
   }
   return g;
+}
+Golpe detalle(rayQueryEXT q) {
+  return detalle(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
+                 rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionObjectToWorldEXT(q, true),
+                 rayQueryGetIntersectionWorldToObjectEXT(q, true), rayQueryGetWorldRayDirectionEXT(q));
 }

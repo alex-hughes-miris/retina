@@ -262,6 +262,8 @@ HdRetinaMtlxSet HdRetinaBuildMtlxSet(std::map<SdfPath, HdRetinaMtlxDocument> con
         made[k].program = uint32_t(number->second.GetInt());
         auto coat = p.find("coat");
         made[k].coat = coat != p.end() && coat->second.IsBool() && coat->second.GetBool();
+        auto opacity = p.find("opacity");
+        made[k].opacity = opacity != p.end() && opacity->second.IsBool() && opacity->second.GetBool();
         auto images = p.find("images");
         if (images != p.end() && images->second.IsArray()) {
             for (JsValue const &image : images->second.GetJsArray()) {

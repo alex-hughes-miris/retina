@@ -10,6 +10,7 @@
 #include <MaterialXCore/Document.h>
 #include <MaterialXFormat/File.h>
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,10 @@ struct Program {
     std::string node;
     /// Its surface has a coat the engine is told to sample (Options.hints): the engine only does with a material that has one.
     bool coat = false;
+    /// Its surface is not opaque everywhere: the engine must ask mtlx_opacidad at each crossing (an alpha mode on its material).
+    bool opacity = false;
+    /// The inputs that have the value their node gives them when a document is silent. For the generator's own use.
+    std::set<std::string> standard;
     /// The program whose code it runs, when its own would be the same; 0 otherwise.
     unsigned sameAs = 0;
     /// It reads words of its material, so the material must have been given them (retina_set_material_inputs).

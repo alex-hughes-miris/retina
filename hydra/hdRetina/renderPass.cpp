@@ -1053,6 +1053,9 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
         auto program = mtlx.programs.find(entry.first);
         if (program != mtlx.programs.end()) {
             m[RETINA_MATERIAL_PROGRAM] = float(program->second.program);
+            // The program decides how opaque each point is; the engine only has to ask it.
+            m[RETINA_MATERIAL_OPACITY] = 1.0f;
+            m[RETINA_MATERIAL_ALPHA_MODE] = float(program->second.opacity ? RETINA_ALPHA_BLEND : RETINA_ALPHA_OPAQUE);
             if (program->second.coat) {
                 // The program says how much coat each hit has. This only makes the engine keep its coat layer to sample with.
                 m[RETINA_MATERIAL_COAT] = 1.0f;
