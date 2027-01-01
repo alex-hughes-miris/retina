@@ -162,6 +162,18 @@ their alpha. A program whose opacity inputs are not all as their node leaves the
 seven pairs of view and light all match MaterialX's renderer but the image one, which is close or 0.003 off as
 images are. UsdPreviewSurface is not among them: MaterialX defines its opacity as transmission.
 
-Not yet: refraction and subsurface (MaterialX's GLSL only approximates them; they have to go to Retina's
-own glass and subsurface), emission as a light source, vertex colours, second UV set, screen-space
-derivatives and displacement.
+Refraction. MaterialX's GLSL has no ray to send through a surface, so a BSDF that refracts gives nothing there.
+Here Retina's own glass does it: a surface that was cut tells the engine how much of it refracts (the share of that
+BSDF through the mixes and layers, `Sup.trans`) and in what colour, and the engine takes its glass path that often,
+reflection at the interface included. The program answers for the rest of the times, so what the interface
+reflects (the lobe layered over the refracting one, or that BSDF itself when it does both) is taken out of its
+answer and the answer raised to match: the two together are the surface. `transmission.mtlx` has standard_surface
+at a half, whole and with metal, OpenPBR, glTF PBR, UsdPreviewSurface (whose opacity MaterialX defines as
+transmission) and a bare dielectric that does both: lit by one light in front of black, where MaterialX's renderer
+shows the same as a refraction that finds nothing, 45 of 49 pictures match it. UsdPreviewSurface is 0.02 to 0.03
+off at grazing views, because its gloss is a Schlick lobe and the glass reflects as a true dielectric. Depth and
+scattering inside the glass, dispersion and thin walls are not carried over, and photon caustics do not see such a
+material.
+
+Not yet: subsurface (MaterialX's GLSL only approximates it; it has to go to Retina's own), emission as a light
+source, vertex colours, second UV set, screen-space derivatives and displacement.

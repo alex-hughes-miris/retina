@@ -1060,7 +1060,7 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         result = line.substr(times + 3, tail - times - 3);
     }
     const std::string g = "g_" + name + "_";
-    std::vector<std::string> globals = {"float " + g + "op; uint " + g + "act;"}, keep;
+    std::vector<std::string> globals = {"float " + g + "op, " + g + "tr, " + g + "trs; uint " + g + "act;"}, keep;
     std::map<std::string, std::string> kept;      // type and expression -> the global that keeps it
     auto capture = [&](std::string const &type, std::string const &expression) {
         if (IsLiteral(expression)) {
@@ -1081,7 +1081,11 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
     // BSDF whose weight is known to be zero, or that only refracts, gives nothing.
     std::set<std::string> live = {result};
     std::string mainNormal, coat;
+    // The BSDF that refracts, if there is one: its weight and colour, the lobe that reflects at the same interface, and how
+    // much of that lobe's response is the glass's (see the end of _responde).
+    std::string glass, glassWeight, glassTint, glassFace, glassShare;
     std::set<std::string> tops;
+    std::map<std::string, std::string> faceOf;     // a BSDF -> what is layered on it, or on the mix it is in
     {
         struct Call {
             std::string function, out;
@@ -1121,6 +1125,26 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         for (Call const &call : calls) {
             if (call.function == "mx_layer_bsdf" && call.inputs.size() == 2) {
                 tops.insert(call.arguments[1]);
+            }
+        }
+        // Up from each BSDF, through mixes and through layers it is on top of (a volume under it, say), to the first
+        // layer it is under.
+        for (Call const &leaf : calls) {
+            std::string below = leaf.out;
+            for (int depth = 0; depth < 6 && !faceOf.count(leaf.out); ++depth) {
+                const Call *parent = nullptr;
+                for (Call const &call : calls) {
+                    if (std::find(call.inputs.begin(), call.inputs.end(), below) != call.inputs.end()) {
+                        parent = &call;
+                    }
+                }
+                if (!parent) {
+                    break;
+                }
+                if (parent->function == "mx_layer_bsdf" && parent->arguments.size() > 2 && parent->arguments[2] == below) {
+                    faceOf[leaf.out] = parent->arguments[1];
+                }
+                below = parent->out;
             }
         }
         std::string under = result;
@@ -1326,8 +1350,26 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             }
             counts = "false";
             lean.insert("never");
+            if (glass.empty() && named.count("scatter_mode") && named["scatter_mode"] == "1" &&
+                !(named.count("weight") && (zero(named["weight"]) || (IsLiteral(named["weight"]) && std::atof(named["weight"].c_str()) < 1e-8)))) {
+                // It only refracts. The engine's own glass does that, and what reflects at that interface is the lobe
+                // layered on top of this one, or of the mix this one is in.
+                glass = out;
+                glassWeight = named.count("weight") ? named["weight"] : std::string("1.0");
+                glassTint = named.count("tint") ? named["tint"] : named.count("color0") ? named["color0"] : std::string("vec3(1.0)");
+                glassFace = faceOf.count(out) ? faceOf[out] : std::string();
+                glassShare = "mxs_" + out + " * (" + glassWeight + ")";
+                lean.insert("glass");
+            }
         } else if (function == "mx_generalized_schlick_bsdf" && microfacet && has({"color0", "color82", "color90", "exponent", "scatter_mode"})) {
             counts += " && (" + named["scatter_mode"] + ") != 1";
+            if (glass.empty() && named["scatter_mode"] == "2") {      // it reflects and refracts: the whole interface
+                glass = glassFace = out;
+                glassWeight = named["weight"];
+                glassTint = named["color0"];
+                glassShare = "mxs_" + out;
+                lean.insert("glass");
+            }
             const std::string made = "mx_init_fresnel_schlick(max(" + kept_("color0") + ", 0.0), max(" + kept_("color82") + ", 0.0), max(" +
                                      kept_("color90") + ", 0.0), " + kept_("exponent");
             respond.push_back(when + "mxr_schlick(" + ggx() + ", " + fresnel("mx_fresnel_hoffman_schlick(vh, " + made + ", 0.0, 1.5))", made) + ", " +
@@ -1335,6 +1377,13 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             lean.insert(round() ? "schlick" : "schlick-x");
         } else if (function == "mx_dielectric_bsdf" && microfacet && has({"tint", "ior", "scatter_mode"})) {
             counts += " && (" + named["scatter_mode"] + ") != 1";
+            if (glass.empty() && named["scatter_mode"] == "2") {
+                glass = glassFace = out;
+                glassWeight = named["weight"];
+                glassTint = named["tint"];
+                glassShare = "mxs_" + out;
+                lean.insert("glass");
+            }
             respond.push_back(when + "mxr_dielectric(" + ggx() + ", " +
                               fresnel("vec3(mx_fresnel_dielectric(vh, " + kept_("ior") + "))", "mx_init_fresnel_dielectric(" + kept_("ior")) + ", " +
                               kept_("weight") + ", " + kept_("tint") + ", " + kept_("ior") + ", " + out + ");");
@@ -1438,10 +1487,19 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
     text.push_back("    vec3 mxh_d = vec3(0.0), mxh_mc = vec3(0.0); float mxh_dw = 0.0, mxh_x = 0.0, mxh_m = 0.0, mxh_r = 0.0, mxh_rw = 0.0, mxh_i = 0.0, mxh_iw = 0.0, mxh_b = 0.0, mxh_br = 0.0;");
     text.insert(text.end(), hint.begin(), hint.end());
     // A surface with neither (sheen alone, say, or sheen on a gloss) scatters wide all the same: grey.
+    // Refraction is the engine's: it takes the path through its own glass this often (Sup.trans), reflection at that
+    // interface included, with the BSDF's colour. _responde answers for the rest of the times.
+    if (glass.empty()) {
+        text.push_back("    " + g + "tr = 0.0; " + g + "trs = 0.0; g_mtlx_pista.trans = 0.0;");
+    } else {
+        text.push_back("    " + g + "tr = mxl_" + glass + " && (" + glassWeight + ") >= M_FLOAT_EPS ? clamp(mxs_" + glass + " * (" + glassWeight +
+                       "), 0.0, 1.0) : 0.0; " + g + "trs = " + g + "tr > 0.0 ? clamp(" + glassShare + ", 0.0, 1.0) : 0.0;");
+        text.push_back("    g_mtlx_pista.trans = " + g + "tr; g_mtlx_pista.tinte = clamp(" + glassTint + ", 0.0, 1.0);");
+    }
     text.push_back("    float mxh_w = mxh_dw + mxh_m;");
-    text.push_back("    g_mtlx_pista = MxPista(mxh_w > 0.0 ? clamp((mxh_d + mxh_mc) / mxh_w, 0.0, 1.0) : vec3(0.5 * min(mxh_x, 1.0)), "
-                   "mxh_w > 0.0 ? mxh_m / mxh_w : 0.0, mxh_rw > 0.0 ? clamp(mxh_r / mxh_rw, 0.0, 1.0) : 1.0, "
-                   "mxh_iw > 0.0 ? max(mxh_i / mxh_iw, 1.0) : 1.0, clamp(mxh_b, 0.0, 1.0), mxh_br, true);");
+    text.push_back("    g_mtlx_pista.hay = true; g_mtlx_pista.base = mxh_w > 0.0 ? clamp((mxh_d + mxh_mc) / mxh_w, 0.0, 1.0) : vec3(0.5 * min(mxh_x, 1.0)); "
+                   "g_mtlx_pista.metal = mxh_w > 0.0 ? mxh_m / mxh_w : 0.0; g_mtlx_pista.rug = mxh_rw > 0.0 ? clamp(mxh_r / mxh_rw, 0.0, 1.0) : 1.0; "
+                   "g_mtlx_pista.ior = mxh_iw > 0.0 ? max(mxh_i / mxh_iw, 1.0) : 1.0; g_mtlx_pista.barniz = clamp(mxh_b, 0.0, 1.0); g_mtlx_pista.barniz_rug = mxh_br;");
     text.insert(text.end(), lines.begin() + end + 1, lines.end());
     text.push_back("}");
     text.push_back("vec3 " + name + "_responde(vec3 o, vec3 i)");
@@ -1460,7 +1518,16 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         text.push_back("    MxrGgx gg" + n + "; if ((act & " + std::to_string(groups[m].second) + "u) != 0u) gg" + n + " = " + groups[m].first + ";");
     }
     text.insert(text.end(), respond.begin(), respond.end());
-    text.push_back("    return " + result + ".response * " + g + "op;");
+    if (glass.empty()) {
+        text.push_back("    return " + result + ".response * " + g + "op;");
+    } else {
+        // The engine goes through its glass `tr` of the times and comes here the rest. What it reflects there is taken
+        // out of this answer, and the answer is raised so that the two together are the surface.
+        text.push_back("    vec3 r = " + result + ".response * " + g + "op; float t = " + g + "tr;");
+        text.push_back(std::string("    if (t > 0.0) r = t < 1.0 ? max(r") + (glassFace.empty() ? "" : " - " + g + "trs * " + glassFace + ".response") +
+                       ", vec3(0.0)) / (1.0 - t) : vec3(0.0);");
+        text.push_back("    return r;");
+    }
     text.push_back("}");
     if (!called) {      // a program that has the node inside a larger graph still calls it whole
         code = code.substr(0, at + 1) + code.substr(last + 1);
@@ -1848,7 +1915,7 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         "mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;",
         "vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g; vec3 g_mtlx_P;",
         "// What a surface cut at its lights tells the engine to sample with: colour, metal, roughness, index, coat and its roughness.",
-        "struct MxPista { vec3 base; float metal, rug, ior, barniz, barniz_rug; bool hay; }; MxPista g_mtlx_pista;",
+        "struct MxPista { vec3 base; float metal, rug, ior, barniz, barniz_rug; bool hay; float trans; vec3 tinte; }; MxPista g_mtlx_pista;",
         "// The engine's frame on a normal, under a name no input of a surface can hide (standard_surface has one called base).",
         "mat3 mx_retina_frame(vec3 n) { return base(n); }",
         vertexData,
@@ -2237,9 +2304,10 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     text.insert(text.end(), {"    default: s.base = vec3(1., 0., 1.); return;",
                              "  }",
                              "  g_mtlx_g = g; g_mtlx_P = g.p; g_mtlx_B = base(s.n); u_viewPosition = g.p - d;",
-                             "  g_mtlx_pista.hay = false; g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
+                             "  g_mtlx_pista.hay = false; g_mtlx_pista.trans = 0.; g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
                              std::string(options.hints ? "  if (g_mtlx_pista.hay) { s.base = g_mtlx_pista.base; s.metal = g_mtlx_pista.metal; s.rug = g_mtlx_pista.rug; s.ior = g_mtlx_pista.ior;"
-                             " s.barniz = g_mtlx_pista.barniz; s.barniz_rug = g_mtlx_pista.barniz_rug; s.trans = 0.; s.sss = 0.; }" : ""),
+                             " s.barniz = g_mtlx_pista.barniz; s.barniz_rug = g_mtlx_pista.barniz_rug; s.sss = 0.; }" : ""),
+                             "  s.trans = g_mtlx_pista.trans;",
                              framed.empty() ? "" : "  if (" + framed + ") s.n = g_mtlx_B[2];",
                              "}",
                              "// Response times cosine for a view `o` and a light `i` in the frame of the shading normal (z).",

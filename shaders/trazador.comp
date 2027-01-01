@@ -241,6 +241,10 @@ vec3 camino(vec3 o, vec3 d, float t0, out vec3 alb, out vec3 nor) {
       continue;
     }
     if (s.trans > 0. && (s.trans >= 1. || azar1() < s.trans)) {   // cristal macizo
+#ifdef MTLX
+      // En un programa de MaterialX el color de lo que cruza es el del lóbulo que refracta, no el de la base.
+      if (g_mtlx_prog != 0u) s.base = g_mtlx_pista.tinte;
+#endif
       if (hay_fotones && caustica != 0u) {
         Inst ob = Insts(T_.insts).d[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
         caustica = vidrio_foton(Mats(T_.mats).d[g.mat], ob) ? 2u : 0u;

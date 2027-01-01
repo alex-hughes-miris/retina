@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <standard_surface name="SR_half_glass" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.8, 0.3, 0.2" />
+    <input name="specular_roughness" type="float" value="0.3" />
+    <input name="transmission" type="float" value="0.5" />
+  </standard_surface>
+  <standard_surface name="SR_glass" type="surfaceshader">
+    <input name="specular_roughness" type="float" value="0.2" />
+    <input name="transmission" type="float" value="1.0" />
+    <input name="transmission_color" type="color3" value="0.8, 0.95, 0.85" />
+  </standard_surface>
+  <standard_surface name="SR_metal_glass" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.9, 0.7, 0.3" />
+    <input name="metalness" type="float" value="0.5" />
+    <input name="specular_roughness" type="float" value="0.3" />
+    <input name="transmission" type="float" value="0.6" />
+  </standard_surface>
+  <open_pbr_surface name="SR_open_glass" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.7, 0.7, 0.2" />
+    <input name="specular_roughness" type="float" value="0.3" />
+    <input name="transmission_weight" type="float" value="0.7" />
+  </open_pbr_surface>
+  <gltf_pbr name="SR_gltf_glass" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.3, 0.7, 0.3" />
+    <input name="roughness" type="float" value="0.3" />
+    <input name="transmission" type="float" value="0.8" />
+  </gltf_pbr>
+  <UsdPreviewSurface name="SR_usd_half" type="surfaceshader">
+    <input name="diffuseColor" type="color3" value="0.3, 0.4, 0.8" />
+    <input name="roughness" type="float" value="0.3" />
+    <input name="opacity" type="float" value="0.5" />
+  </UsdPreviewSurface>
+  <dielectric_bsdf name="both" type="BSDF">
+    <input name="roughness" type="vector2" value="0.1, 0.1" />
+    <input name="scatter_mode" type="string" value="RT" />
+  </dielectric_bsdf>
+  <surface name="SR_plain_glass" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="both" />
+  </surface>
+</materialx>
