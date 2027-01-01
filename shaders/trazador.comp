@@ -360,7 +360,11 @@ vec3 camino(vec3 o, vec3 d, float t0, out vec3 alb, out vec3 nor) {
     difuso = e < c.pd || cruza; if (CON_CACHE) abre = max(abre, difuso || (CON_TELA && e >= 1. - c.pt) ? 1. : min(2. * (e < c.pd + c.ph + c.ps ? c.a : c.ac), 1.));
     if (CON_PUNTOS && (difuso || (CON_TELA && e >= 1. - c.pt) || (e < c.pd + c.ph + c.ps ? c.a : c.ac) > ANCHO)) rebote_ancho(L);
     if (entra) {
-      float Fo = lum(reflejo_base(c, wl.z)), Fc = tapa_barniz(c, wl.z); T *= (1. - Fo) * (1. - Fc) * ps / (c.pd * pt); if (CON_TELA) T *= c.pelo.resto;
+#ifdef MTLX
+      // En un programa de MaterialX lo que entra lo dicen sus capas, y lleva el color de ese BSDF, no el de la mezcla con que se sortea.
+      if (g_mtlx_prog != 0u) { T *= mtlx_entra(wl) / (c.pd * pt); s.base = g_mtlx_pista.piel; } else
+#endif
+      { float Fo = lum(reflejo_base(c, wl.z)), Fc = tapa_barniz(c, wl.z); T *= (1. - Fo) * (1. - Fc) * ps / (c.pd * pt); if (CON_TELA) T *= c.pelo.resto; }
       vec3 p = g.p, n1 = ng, n2 = con_relieve_blender ? espejo : s.n, lisa; if (!paseo(p, n1, n2, lisa, T, s.base, s.radio, EXACTO || visto, wo, s.rug, s.ior)) break;
       mat3 B2 = base(n2); if (CON_RELIEVE_BLENDER) c.lisa = lisa * B2; if (CON_GUIA) g_luces = de_zona; dl = directa(p, n1, B2, n2, c, 1, 0., 0.) * T; L += recorta(dl, 1u); if (CON_GUIA) g_luces = false;
       if (hay_fotones) {

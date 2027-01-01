@@ -34,6 +34,7 @@ for r in json.load(open(progs)):
         env = dict(os.environ)
         if any('index' in im for im in r['images']) or r.get('inputs'): env['MX_INPUTS'] = os.path.join(os.path.dirname(progs), 'inputs_%d.f32' % r['program'])
         if r.get('opacity'): env['MX_OPACITY'] = '1'
+        if r.get('subsurface'): env['MX_SUBSURFACE'] = '1'
         p = subprocess.run(args, capture_output=True, text=True, env=env, timeout=int(os.environ.get("BULK_TIMEOUT", "600")))
         if p.returncode: row['status'] = 'render failed'; row['why'] = (p.stderr or p.stdout)[-200:]; continue
         t = np.fromfile(args[2], dtype=np.float32).reshape(size, size, 3).astype(np.float64)[2:-2, 2:-2]

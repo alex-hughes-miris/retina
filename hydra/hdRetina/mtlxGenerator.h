@@ -82,6 +82,8 @@ struct Program {
     bool coat = false;
     /// Its surface is not opaque everywhere: the engine must ask mtlx_opacidad at each crossing (an alpha mode on its material).
     bool opacity = false;
+    /// Its surface lets light in to come out elsewhere, which the engine walks (Options.hints): only with a material that says so.
+    bool subsurface = false;
     /// The inputs that have the value their node gives them when a document is silent. For the generator's own use.
     std::set<std::string> standard;
     /// The program whose code it runs, when its own would be the same; 0 otherwise.

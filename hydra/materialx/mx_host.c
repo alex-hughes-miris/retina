@@ -52,6 +52,8 @@ int main(int argc, char **argv) {
     m[RETINA_MATERIAL_PROGRAM] = (float)program;
     // MX_OPACITY: programs.json says the program has an opacity ("opacity": true), so the engine has to ask it at each crossing.
     if (getenv("MX_OPACITY")) m[RETINA_MATERIAL_ALPHA_MODE] = (float)RETINA_ALPHA_BLEND;
+    // MX_SUBSURFACE: the same for "subsurface": true, so the engine keeps its walk under the surface for the program to feed.
+    if (getenv("MX_SUBSURFACE")) m[RETINA_MATERIAL_SUBSURFACE] = 1.f;
     uint32_t mat = 0;
     check(retina_add_material(engine, m, RETINA_MATERIAL_FLOATS, &mat), "add_material");
     // MX_INPUTS_FIRST: other values of the same inputs, given before the engine opens; the real ones then replace them
@@ -101,7 +103,8 @@ int main(int argc, char **argv) {
         check(retina_set_sky(engine, black, 3, black, 3, black, 3), "set_sky");
         check(retina_set_sun(engine, to, 3, white, 3, 0.f), "set_sun");
         check(retina_set_exact(engine, 1), "set_exact");
-        check(retina_configure(engine, size, size, 1, samples, 0, 0), "configure");
+        // Light that goes into the surface comes out one bounce later; a flat surface under a black sky gets nothing else from it.
+        check(retina_configure(engine, size, size, 1, samples, getenv("MX_SUBSURFACE") ? 1 : 0, 0), "configure");
     } else {
         check(retina_set_sky(engine, white, 3, white, 3, white, 3), "set_sky");
         check(retina_configure(engine, size, size, 1, samples, 2, 0), "configure");

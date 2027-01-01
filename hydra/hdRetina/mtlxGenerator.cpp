@@ -966,7 +966,7 @@ bool CutOpacity(std::string &code, std::string const &name, std::string &split, 
 /// `called` says that some program calls the function itself, so it has to stay. `zeros` names the parameters that are
 /// zero in every material there is: they become constants, and a BSDF they turn off is left out, with what it reads. A comment ahead of the two says which kinds of BSDF the function has, for the checks.
 bool SplitAtLights(std::string &code, std::string const &name, std::map<std::string, std::vector<std::string>> const &signatures, bool called,
-                   std::set<std::string> const &zeros, std::string &split, bool &ownFrame, bool &coated)
+                   std::set<std::string> const &zeros, std::string &split, bool &ownFrame, bool &coated, bool walk, bool &walked)
 {
     const size_t at = code.find("\nvoid " + name + "(");
     if (at == std::string::npos) {
@@ -1084,6 +1084,9 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
     // The BSDF that refracts, if there is one: its weight and colour, the lobe that reflects at the same interface, and how
     // much of that lobe's response is the glass's (see the end of _responde).
     std::string glass, glassWeight, glassTint, glassFace, glassShare;
+    // Light that goes in and comes out elsewhere is the engine's too (`walk`): its random walk takes the BSDF's share,
+    // colour and radius, and the BSDF answers nothing here.
+    std::string deep, deepWeight, deepColor, deepRadius;
     std::set<std::string> tops;
     std::map<std::string, std::string> faceOf;     // a BSDF -> what is layered on it, or on the mix it is in
     {
@@ -1400,6 +1403,15 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
             respond.push_back(when + "mxr_oren_nayar(nv" + k + ", nl" + k + ", lv, " + kept_("weight") + ", " + kept_("color") + ", " +
                               kept_("roughness") + ", " + kept_("energy_compensation") + ", " + out + ");");
             lean.insert("oren_nayar");
+        } else if (function == "mx_subsurface_bsdf" && walk && deep.empty() && has({"weight", "color", "radius"}) && types["color"] == "vec3" &&
+                   types["radius"] == "vec3") {
+            // Nothing, but for mtlx_entra: then it is its weight alone, and what comes of that is what the layers above let in.
+            respond.back() = "    BSDF " + out + " = BSDF(vec3(g_mtlx_un * (" + kept_("weight") + ")), vec3(0.0));";
+            deep = out;
+            deepWeight = named["weight"];
+            deepColor = named["color"];
+            deepRadius = named["radius"];
+            lean.insert("walk");
         } else {        // MaterialX's own function, with its directions in the frame of the hit; it looks at its weight itself
             std::vector<std::string> call = {"cd"};
             for (size_t j = 1; j + 1 < arguments.size(); ++j) {
@@ -1436,7 +1448,7 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
                 hint.push_back(w + "mxh_x += w; }");
             }
         }
-        active.push_back("(mxl_" + out + " && " + counts + " ? " + bit + " : 0u)");
+        active.push_back(out == deep ? std::string("0u") : "(mxl_" + out + " && " + counts + " ? " + bit + " : 0u)");
     }
     if (active.empty() || std::find(declared.begin(), declared.end(), result) == declared.end()) {
         return false;
@@ -1495,6 +1507,13 @@ bool SplitAtLights(std::string &code, std::string const &name, std::map<std::str
         text.push_back("    " + g + "tr = mxl_" + glass + " && (" + glassWeight + ") >= M_FLOAT_EPS ? clamp(mxs_" + glass + " * (" + glassWeight +
                        "), 0.0, 1.0) : 0.0; " + g + "trs = " + g + "tr > 0.0 ? clamp(" + glassShare + ", 0.0, 1.0) : 0.0;");
         text.push_back("    g_mtlx_pista.trans = " + g + "tr; g_mtlx_pista.tinte = clamp(" + glassTint + ", 0.0, 1.0);");
+    }
+    if (deep.empty()) {
+        text.push_back("    g_mtlx_pista.dentro = 0.0;");
+    } else {
+        walked = true;
+        text.push_back("    g_mtlx_pista.dentro = mxl_" + deep + " && (" + deepWeight + ") >= M_FLOAT_EPS ? clamp(mxs_" + deep + " * (" + deepWeight +
+                       "), 0.0, 1.0) : 0.0; g_mtlx_pista.piel = clamp(" + deepColor + ", 0.0, 1.0); g_mtlx_pista.radio = max(" + deepRadius + ", vec3(0.0));");
     }
     text.push_back("    float mxh_w = mxh_dw + mxh_m;");
     text.push_back("    g_mtlx_pista.hay = true; g_mtlx_pista.base = mxh_w > 0.0 ? clamp((mxh_d + mxh_mc) / mxh_w, 0.0, 1.0) : vec3(0.5 * min(mxh_x, 1.0)); "
@@ -1915,7 +1934,9 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
         "mat4 u_worldMatrix, u_worldInverseMatrix, u_worldTransposeMatrix, u_worldInverseTransposeMatrix;",
         "vec3 g_mtlx_L; mat3 g_mtlx_B; vec3 g_mtlx_emision; uint g_mtlx_prog = 0u; Golpe g_mtlx_g; vec3 g_mtlx_P;",
         "// What a surface cut at its lights tells the engine to sample with: colour, metal, roughness, index, coat and its roughness.",
-        "struct MxPista { vec3 base; float metal, rug, ior, barniz, barniz_rug; bool hay; float trans; vec3 tinte; }; MxPista g_mtlx_pista;",
+        "struct MxPista { vec3 base; float metal, rug, ior, barniz, barniz_rug; bool hay; float trans; vec3 tinte; float dentro; vec3 piel, radio; }; MxPista g_mtlx_pista;",
+        "// 1 while mtlx_entra asks what reaches the BSDF under the surface; 0 the rest of the time.",
+        "float g_mtlx_un = 0.;",
         "// The engine's frame on a normal, under a name no input of a surface can hide (standard_surface has one called base).",
         "mat3 mx_retina_frame(vec3 n) { return base(n); }",
         vertexData,
@@ -2132,12 +2153,20 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
             if (!options.lobes) {
                 continue;
             }
-            bool coated = false;
-            kind.lights = SplitAtLights(common, kind.function, signatures, n > 1, zeros[kind.function], split, kind.frame, coated);
+            bool coated = false, walked = false;
+            kind.lights = SplitAtLights(common, kind.function, signatures, n > 1, zeros[kind.function], split, kind.frame, coated, options.hints, walked);
             for (Program &program : programs) {
                 program.coat = program.coat || (kind.lights && coated && options.hints && program.node == kind.function);
+                program.subsurface = program.subsurface || (kind.lights && walked && program.node == kind.function);
             }
             kind.frame = kind.frame && kind.lights;
+        }
+    }
+    // A material that runs another's code has what that one's surface has.
+    for (auto const &twin : same) {
+        if (twin.first != twin.second && twin.first < programs.size() && twin.second < programs.size()) {
+            programs[twin.first].coat = programs[twin.first].coat || programs[twin.second].coat;
+            programs[twin.first].subsurface = programs[twin.first].subsurface || programs[twin.second].subsurface;
         }
     }
     // A material has an opacity for the engine to ask about unless everything its node makes it from was left alone.
@@ -2304,9 +2333,10 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
     text.insert(text.end(), {"    default: s.base = vec3(1., 0., 1.); return;",
                              "  }",
                              "  g_mtlx_g = g; g_mtlx_P = g.p; g_mtlx_B = base(s.n); u_viewPosition = g.p - d;",
-                             "  g_mtlx_pista.hay = false; g_mtlx_pista.trans = 0.; g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
+                             "  g_mtlx_pista.hay = false; g_mtlx_pista.trans = 0.; g_mtlx_pista.dentro = 0.; g_mtlx_emision = mtlx_prepara(t); s.emision = g_mtlx_emision; g_mtlx_prog = t + 1u;",
                              std::string(options.hints ? "  if (g_mtlx_pista.hay) { s.base = g_mtlx_pista.base; s.metal = g_mtlx_pista.metal; s.rug = g_mtlx_pista.rug; s.ior = g_mtlx_pista.ior;"
-                             " s.barniz = g_mtlx_pista.barniz; s.barniz_rug = g_mtlx_pista.barniz_rug; s.sss = 0.; }" : ""),
+                             " s.barniz = g_mtlx_pista.barniz; s.barniz_rug = g_mtlx_pista.barniz_rug;"
+                             " s.sss = clamp(g_mtlx_pista.dentro / max((1. - g_mtlx_pista.trans) * (1. - s.metal), 1e-6), 0., 1.); if (s.sss > 0.) s.radio = g_mtlx_pista.radio; }" : ""),
                              "  s.trans = g_mtlx_pista.trans;",
                              framed.empty() ? "" : "  if (" + framed + ") s.n = g_mtlx_B[2];",
                              "}",
@@ -2314,6 +2344,13 @@ Result Generate(std::vector<Spec> const &specs, Options const &options)
                              "vec3 mtlx_evalua(vec3 o, vec3 i) {",
                              "  if (i.z <= 0. || o.z <= 0.) return vec3(0.);",
                              "  return max(mtlx_responde(g_mtlx_prog - 1u, o, i), vec3(0.));",
+                             "}",
+                             "// How much of the light seen from `o` is light that went into the surface: what the layers over that BSDF let",
+                             "// through, its share and its weight. The engine's walk under the surface carries that much.",
+                             "vec3 mtlx_entra(vec3 o) {",
+                             "  const vec3 i = vec3(0., 0., 1.); if (o.z <= 0.) return vec3(0.);",
+                             "  g_mtlx_un = 1.; vec3 con = mtlx_responde(g_mtlx_prog - 1u, o, i); g_mtlx_un = 0.;",
+                             "  return max(con - mtlx_responde(g_mtlx_prog - 1u, o, i), vec3(0.));",
                              "}",
                              ""});
     {
@@ -2407,6 +2444,9 @@ std::string ProgramsJson(std::vector<Program> const &programs)
             }
             if (p.opacity) {
                 out += ",\n  \"opacity\": true";
+            }
+            if (p.subsurface) {
+                out += ",\n  \"subsurface\": true";
             }
             out += "\n";
         }

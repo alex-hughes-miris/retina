@@ -1060,6 +1060,10 @@ bool HdRetinaRenderPass::_Build(unsigned int width, unsigned int height)
                 // The program says how much coat each hit has. This only makes the engine keep its coat layer to sample with.
                 m[RETINA_MATERIAL_COAT] = 1.0f;
             }
+            if (program->second.subsurface) {
+                // The same for light that goes into the surface: how much, what colour and how far is the program's to say.
+                m[RETINA_MATERIAL_SUBSURFACE] = 1.0f;
+            }
         }
         uint32_t id = 0;
         if (!_Check(retina_add_material(_engine, m, RETINA_MATERIAL_FLOATS, &id), "retina_add_material")) {

@@ -1,0 +1,65 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <!-- Light that goes into a surface and comes out elsewhere. Retina walks it (its own random walk), MaterialX's
+       renderer spreads it at the point that was hit: with a radius far smaller than the object the two agree. -->
+  <standard_surface name="SR_wax" type="surfaceshader">
+    <input name="base" type="float" value="1" />
+    <input name="base_color" type="color3" value="0.2, 0.2, 0.2" />
+    <input name="specular" type="float" value="0" />
+    <input name="subsurface" type="float" value="1" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_radius" type="color3" value="1, 1, 1" />
+    <input name="subsurface_scale" type="float" value="0.01" />
+  </standard_surface>
+  <surfacematerial name="M_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_wax" /></surfacematerial>
+  <standard_surface name="SR_gloss_wax" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.2, 0.2, 0.2" />
+    <input name="specular" type="float" value="1" />
+    <input name="specular_roughness" type="float" value="0.3" />
+    <input name="subsurface" type="float" value="1" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_scale" type="float" value="0.01" />
+  </standard_surface>
+  <surfacematerial name="M_gloss_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_gloss_wax" /></surfacematerial>
+  <standard_surface name="SR_coat_wax" type="surfaceshader">
+    <input name="specular_roughness" type="float" value="0.4" />
+    <input name="subsurface" type="float" value="1" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_scale" type="float" value="0.01" />
+    <input name="coat" type="float" value="1" />
+    <input name="coat_roughness" type="float" value="0.1" />
+  </standard_surface>
+  <surfacematerial name="M_coat_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_coat_wax" /></surfacematerial>
+  <standard_surface name="SR_half_wax" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.1, 0.3, 0.7" />
+    <input name="specular" type="float" value="0" />
+    <input name="subsurface" type="float" value="0.5" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_scale" type="float" value="0.01" />
+  </standard_surface>
+  <surfacematerial name="M_half_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_half_wax" /></surfacematerial>
+  <standard_surface name="SR_metal_wax" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.9, 0.7, 0.3" />
+    <input name="specular_roughness" type="float" value="0.4" />
+    <input name="metalness" type="float" value="0.5" />
+    <input name="subsurface" type="float" value="1" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_scale" type="float" value="0.01" />
+  </standard_surface>
+  <surfacematerial name="M_metal_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_metal_wax" /></surfacematerial>
+  <standard_surface name="SR_glass_wax" type="surfaceshader">
+    <input name="specular_roughness" type="float" value="0.2" />
+    <input name="transmission" type="float" value="0.5" />
+    <input name="subsurface" type="float" value="1" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_scale" type="float" value="0.01" />
+  </standard_surface>
+  <surfacematerial name="M_glass_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_glass_wax" /></surfacematerial>
+  <open_pbr_surface name="SR_open_wax" type="surfaceshader">
+    <input name="specular_roughness" type="float" value="0.3" />
+    <input name="subsurface_weight" type="float" value="1" />
+    <input name="subsurface_color" type="color3" value="0.8, 0.5, 0.3" />
+    <input name="subsurface_radius" type="float" value="0.01" />
+  </open_pbr_surface>
+  <surfacematerial name="M_open_wax" type="material"><input name="surfaceshader" type="surfaceshader" nodename="SR_open_wax" /></surfacematerial>
+</materialx>

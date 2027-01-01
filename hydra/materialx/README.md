@@ -173,7 +173,24 @@ transmission) and a bare dielectric that does both: lit by one light in front of
 shows the same as a refraction that finds nothing, 45 of 49 pictures match it. UsdPreviewSurface is 0.02 to 0.03
 off at grazing views, because its gloss is a Schlick lobe and the glass reflects as a true dielectric. Depth and
 scattering inside the glass, dispersion and thin walls are not carried over, and photon caustics do not see such a
-material.
+material. The engine's usual mode dims bright light that arrives after a bounce, so what is seen through glass is
+4 to 10 % darker there than in exact mode. Its own glass material does the same (4 to 20 % in the same scene).
 
-Not yet: subsurface (MaterialX's GLSL only approximates it; it has to go to Retina's own), emission as a light
-source, vertex colours, second UV set, screen-space derivatives and displacement.
+Subsurface. MaterialX's GLSL answers for `subsurface_bsdf` at the point that was hit, as one more diffuse lobe. Here
+the light goes in and comes out elsewhere, by Retina's own random walk: a surface that was cut (with
+`HDRETINA_MATERIALX_HINTS` on) gives the engine that BSDF's colour and radius, and the BSDF answers nothing itself.
+How much light the walk carries is what MaterialX's layers say: the program is asked for its answer with that BSDF
+at its weight and without it (`mtlx_entra`), and the difference is the share of the BSDF times what every layer
+over it lets through. A program with such a BSDF says `"subsurface": true` in `programs.json`, and its material
+needs a subsurface value that is not zero (`RETINA_MATERIAL_SUBSURFACE`), because the engine leaves the walk out of
+a scene with none. `subsurface.mtlx` has standard_surface alone, under gloss, under a coat, at a half over another
+colour, with metal, with refraction, and OpenPBR. On a flat surface under one light the walk is not the flat answer
+of MaterialX's renderer and is not meant to be: a colour of 0.8 comes out 5 % darker seen from above and 7 % brighter
+at a grazing view, one of 0.3 comes out 17 % darker and 29 % brighter. The layers agree: each of the other six
+surfaces is off by the share of that difference its BSDF has. In a scene, a slab of it is within 2 to 5 % of the
+same slab with Retina's own subsurface material, and at 16 passes its noise is 0.026 against 0.096 with the
+flat answer. Of the 335 reference pictures, the 7 of the one surface with subsurface (`SR_film_sheen`, at a half)
+went from match to differs for this reason; the other 328 are as they were. The anisotropy of the BSDF is not
+carried over, and with hints off, or a surface that was not cut, the flat answer stays.
+
+Not yet: emission as a light source, vertex colours, second UV set, screen-space derivatives and displacement.

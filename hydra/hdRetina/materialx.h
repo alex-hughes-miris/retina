@@ -31,6 +31,8 @@ struct HdRetinaMtlxProgram {
     bool coat = false;
     /// The engine must ask the program how opaque each point is.
     bool opacity = false;
+    /// Light goes into its surface for the engine to walk, which the engine only does in a scene with such a material.
+    bool subsurface = false;
 };
 
 /// The shaders made for the MaterialX networks of one scene.
