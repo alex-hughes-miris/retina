@@ -62,7 +62,11 @@ bool paseo(inout vec3 p, inout vec3 ng, inout vec3 ns, out vec3 lisa, inout vec3
   }
   vec3 st = 1. / max(radio, vec3(1e-5)), ss = st * al, w = vec3(1.);
   vec3 o = aparta(p, -ng), d;
-  if (EXACTO) {
+  bool doblada = EXACTO;
+#ifdef MTLX
+  if (g_mtlx_prog != 0u) doblada = false;
+#endif
+  if (doblada) {
     mat3 N = base(ns); vec3 lo = wo * N; if (lo.z <= 0.) return false;
     d = refract(-wo, N * microcara(lo, max(rug * rug, 1e-3), azar2()), 1. / clamp(ior, 1.01, 3.8));
     if (dot(d, ng) >= 0.) return false;

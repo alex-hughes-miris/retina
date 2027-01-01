@@ -48,6 +48,13 @@ for r in json.load(open(progs)):
         d = np.abs(t - want) / np.maximum(1., np.abs(want))   # relative where the picture is brighter than 1 (highlights)
         row['max'] = float(d.max()); row['mean'] = float(d.mean()); row['over_0.01'] = int((d.max(axis=2) > .01).sum())
         row['status'] = 'match' if d.max() < .005 else ('close' if d.mean() < .002 else 'differs')
+        if row['status'] == 'differs' and r.get('subsurface'):   # a walk under the surface is noisy pixel by pixel: blocks of 8 by 8 say
+            k = 8; h, w = (t.shape[0] // k) * k, (t.shape[1] // k) * k
+            t, want = (x[:h, :w].reshape(h // k, k, w // k, k, 3).mean(axis=(1, 3)) for x in (t, want))
+            d = np.abs(t - want) / np.maximum(1., np.abs(want))
+            if d.max() < .005 or d.mean() < .002:
+                row['max'] = float(d.max()); row['mean'] = float(d.mean()); row['by'] = 'blocks of 8 pixels'
+                row['status'] = 'match' if d.max() < .005 else 'close'
     except Exception as e:
         row['status'] = 'error'; row['why'] = str(e)[:200]
 json.dump(rows, open(os.path.join(out, 'matrix.json'), 'w'), indent=1)

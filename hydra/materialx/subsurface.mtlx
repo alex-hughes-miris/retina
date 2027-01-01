@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <materialx version="1.39" colorspace="lin_rec709">
   <!-- Light that goes into a surface and comes out elsewhere. Retina walks it (its own random walk), MaterialX's
-       renderer spreads it at the point that was hit: with a radius far smaller than the object the two agree. -->
+       renderer spreads it at the point that was hit: with a radius small against the surface the two agree. -->
   <standard_surface name="SR_wax" type="surfaceshader">
     <input name="base" type="float" value="1" />
     <input name="base_color" type="color3" value="0.2, 0.2, 0.2" />
